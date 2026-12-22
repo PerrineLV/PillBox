@@ -68,6 +68,6 @@ function writeBackupFile(
   const stamp = backup.metadata.createdAt.replace(/[:.]/g, '-');
   const file = new File(directory, `${prefix}-${stamp}.json`);
   file.create({ overwrite: true, intermediates: true });
-  file.write(JSON.stringify(backup, null, 2));
+  file.writeSync(JSON.stringify(backup, null, 2));
   return file;
 }

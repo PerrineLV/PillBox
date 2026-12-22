@@ -2,6 +2,7 @@ import { createContext, useContext, type ReactNode, type Ref } from 'react';
 import {
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
   TextInput,
@@ -51,7 +52,7 @@ export function AppScreen({
   /** Bouton flottant, superposé au contenu : la colonne lui réserve sa place. */
   floatingAction?: ReactNode;
   bodyStyle?: StyleProp<ViewStyle>;
-  scrollRef?: Ref<ScrollView>;
+  scrollRef?: Ref<ScrollViewInstance>;
   /**
    * Couleur de la bande sous la barre d'état, quand l'en-tête n'est pas sur
    * le fond d'écran habituel (en-tête vert profond).

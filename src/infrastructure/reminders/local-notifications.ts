@@ -1,4 +1,19 @@
-import * as Notifications from './expo-local-notifications';
+import {
+  AndroidImportance,
+  AndroidNotificationVisibility,
+  DEFAULT_ACTION_IDENTIFIER,
+  type Notification,
+  type NotificationResponse,
+  SchedulableTriggerInputTypes,
+  cancelScheduledNotificationAsync,
+  dismissNotificationAsync,
+  getAllScheduledNotificationsAsync,
+  getPermissionsAsync,
+  requestPermissionsAsync,
+  scheduleNotificationAsync,
+  setNotificationCategoryAsync,
+  setNotificationChannelAsync,
+} from 'expo-notifications';
 import { Platform } from 'react-native';
 
 import {
@@ -64,7 +79,7 @@ export function intakeReminderContent(pendingCount: number): {
 export type LocalNotificationPermission = 'granted' | 'denied' | 'blocked';
 
 export async function getLocalNotificationPermission(): Promise<LocalNotificationPermission> {
-  const permission = await Notifications.getPermissionsAsync();
+  const permission = await getPermissionsAsync();
   return permission.granted
     ? 'granted'
     : permission.canAskAgain
@@ -74,9 +89,9 @@ export async function getLocalNotificationPermission(): Promise<LocalNotificatio
 
 export async function requestLocalNotificationPermission(): Promise<LocalNotificationPermission> {
   await ensureAndroidChannel();
-  const existing = await Notifications.getPermissionsAsync();
+  const existing = await getPermissionsAsync();
   if (existing.granted) return 'granted';
-  const requested = await Notifications.requestPermissionsAsync();
+  const requested = await requestPermissionsAsync();
   return requested.granted
     ? 'granted'
     : requested.canAskAgain
@@ -92,7 +107,7 @@ export async function scheduleIntakeReminder(
 ): Promise<string> {
   await ensureAndroidIntakeChannel();
   await ensureIntakeActionCategories();
-  return Notifications.scheduleNotificationAsync({
+  return scheduleNotificationAsync({
     content: {
       ...intakeReminderContent(pendingCount),
       ...intakeActionCategoryContent(requiresBoxSelection ? 0 : pendingCount),
@@ -104,7 +119,7 @@ export async function scheduleIntakeReminder(
       sound: 'default',
     },
     trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      type: SchedulableTriggerInputTypes.DATE,
       date: scheduledAt,
       channelId: ANDROID_INTAKE_CHANNEL_ID,
     },
@@ -113,7 +128,7 @@ export async function scheduleIntakeReminder(
 
 /** Écran à ouvrir pour la notification touchée, ou `null` si elle n’est pas la nôtre. */
 export function notificationTargetOf(
-  notification: Notifications.Notification,
+  notification: Notification,
 ): NotificationTarget | null {
   return notificationTarget(notification.request.content.data);
 }
@@ -129,16 +144,15 @@ export function notificationTargetOf(
 export type NotificationOpening = 'tap' | 'action-button';
 
 export function notificationOpening(
-  response: Notifications.NotificationResponse,
+  response: NotificationResponse,
 ): NotificationOpening | null {
-  if (response.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER)
-    return 'tap';
+  if (response.actionIdentifier === DEFAULT_ACTION_IDENTIFIER) return 'tap';
   return response.actionIdentifier === OPEN_APP_ACTION ? 'action-button' : null;
 }
 
 /** Commande demandée par un bouton d’action, ou `null` pour toute autre réponse. */
 export function notificationCommandOf(
-  response: Notifications.NotificationResponse,
+  response: NotificationResponse,
 ): NotificationCommand | null {
   return notificationCommand(
     response.actionIdentifier,
@@ -155,11 +169,9 @@ export function notificationCommandOf(
  * qu’Android réutilise pour la notification affichée.
  */
 export async function dismissRespondedNotification(
-  response: Notifications.NotificationResponse,
+  response: NotificationResponse,
 ): Promise<void> {
-  await Notifications.dismissNotificationAsync(
-    response.notification.request.identifier,
-  );
+  await dismissNotificationAsync(response.notification.request.identifier);
 }
 
 export async function schedulePostponedIntakeReminder(
@@ -170,7 +182,7 @@ export async function schedulePostponedIntakeReminder(
 ): Promise<string> {
   await ensureAndroidIntakeChannel();
   await ensureIntakeActionCategories();
-  return Notifications.scheduleNotificationAsync({
+  return scheduleNotificationAsync({
     content: {
       ...intakeReminderContent(pendingCount),
       ...intakeActionCategoryContent(pendingCount),
@@ -178,7 +190,7 @@ export async function schedulePostponedIntakeReminder(
       sound: 'default',
     },
     trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      type: SchedulableTriggerInputTypes.DATE,
       date: scheduledAt,
       channelId: ANDROID_INTAKE_CHANNEL_ID,
     },
@@ -204,7 +216,7 @@ async function ensureIntakeActionCategories(): Promise<void> {
   if (Platform.OS !== 'android') return;
   await Promise.all(
     INTAKE_ACTION_CATEGORIES.map((category) =>
-      Notifications.setNotificationCategoryAsync(
+      setNotificationCategoryAsync(
         category.identifier,
         category.buttons.map((button) => ({
           identifier: button.identifier,
@@ -217,24 +229,20 @@ async function ensureIntakeActionCategories(): Promise<void> {
 }
 
 export async function cancelIntakeReminders(): Promise<void> {
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const scheduled = await getAllScheduledNotificationsAsync();
   await Promise.all(
     scheduled
       .filter((item) => item.content.data?.kind === INTAKE_REMINDER_KIND)
-      .map((item) =>
-        Notifications.cancelScheduledNotificationAsync(item.identifier),
-      ),
+      .map((item) => cancelScheduledNotificationAsync(item.identifier)),
   );
 }
 
 export async function cancelPostponedIntakeReminders(): Promise<void> {
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const scheduled = await getAllScheduledNotificationsAsync();
   await Promise.all(
     scheduled
       .filter((item) => item.content.data?.kind === POSTPONED_INTAKE_KIND)
-      .map((item) =>
-        Notifications.cancelScheduledNotificationAsync(item.identifier),
-      ),
+      .map((item) => cancelScheduledNotificationAsync(item.identifier)),
   );
 }
 
@@ -243,7 +251,7 @@ export async function cancelScheduledNotifications(
 ): Promise<void> {
   await Promise.all(
     identifiers.map((identifier) =>
-      Notifications.cancelScheduledNotificationAsync(identifier),
+      cancelScheduledNotificationAsync(identifier),
     ),
   );
 }
@@ -254,14 +262,14 @@ export async function replacePreparationReminder(
   assertValidReminderSchedule(schedule);
   await cancelPreparationReminders();
   await ensureAndroidChannel();
-  return Notifications.scheduleNotificationAsync({
+  return scheduleNotificationAsync({
     content: {
       ...PREPARATION_REMINDER_CONTENT,
       data: { kind: PREPARATION_REMINDER_KIND, url: PREPARATION_ROUTE },
       sound: 'default',
     },
     trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.WEEKLY,
+      type: SchedulableTriggerInputTypes.WEEKLY,
       weekday: expoWeekday(schedule.weekday),
       hour: schedule.hour,
       minute: schedule.minute,
@@ -271,14 +279,12 @@ export async function replacePreparationReminder(
 }
 
 export async function cancelPreparationReminders(): Promise<void> {
-  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  const scheduled = await getAllScheduledNotificationsAsync();
   const ours = scheduled.filter(
     (request) => request.content.data?.kind === PREPARATION_REMINDER_KIND,
   );
   await Promise.all(
-    ours.map((request) =>
-      Notifications.cancelScheduledNotificationAsync(request.identifier),
-    ),
+    ours.map((request) => cancelScheduledNotificationAsync(request.identifier)),
   );
 }
 
@@ -295,7 +301,7 @@ export async function schedulePendingCompletionReminder(
   specialtyCis: string,
 ): Promise<string> {
   await ensureAndroidPendingCompletionChannel();
-  return Notifications.scheduleNotificationAsync({
+  return scheduleNotificationAsync({
     content: {
       ...PENDING_COMPLETION_REMINDER_CONTENT,
       data: {
@@ -306,7 +312,7 @@ export async function schedulePendingCompletionReminder(
       sound: 'default',
     },
     trigger: {
-      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      type: SchedulableTriggerInputTypes.DATE,
       date: scheduledAt,
       channelId: ANDROID_PENDING_COMPLETION_CHANNEL_ID,
     },
@@ -316,42 +322,39 @@ export async function schedulePendingCompletionReminder(
 export async function cancelPendingCompletionReminderNotification(
   notificationId: string,
 ): Promise<void> {
-  await Notifications.cancelScheduledNotificationAsync(notificationId);
+  await cancelScheduledNotificationAsync(notificationId);
 }
 
 async function ensureAndroidPendingCompletionChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
-  await Notifications.setNotificationChannelAsync(
-    ANDROID_PENDING_COMPLETION_CHANNEL_ID,
-    {
-      name: 'Complément de pilulier',
-      description:
-        'Rappel local ponctuel qu’un complément de pilulier est possible',
-      importance: Notifications.AndroidImportance.DEFAULT,
-      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
-      sound: 'default',
-    },
-  );
+  await setNotificationChannelAsync(ANDROID_PENDING_COMPLETION_CHANNEL_ID, {
+    name: 'Complément de pilulier',
+    description:
+      'Rappel local ponctuel qu’un complément de pilulier est possible',
+    importance: AndroidImportance.DEFAULT,
+    lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
+    sound: 'default',
+  });
 }
 
 async function ensureAndroidChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
-  await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
+  await setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
     name: 'Préparation du pilulier',
     description: 'Rappel hebdomadaire local de préparation du pilulier',
-    importance: Notifications.AndroidImportance.DEFAULT,
-    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+    importance: AndroidImportance.DEFAULT,
+    lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
     sound: 'default',
   });
 }
 
 async function ensureAndroidIntakeChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
-  await Notifications.setNotificationChannelAsync(ANDROID_INTAKE_CHANNEL_ID, {
+  await setNotificationChannelAsync(ANDROID_INTAKE_CHANNEL_ID, {
     name: 'Rappels de prise',
     description: 'Rappels locaux et neutres des prises planifiées',
-    importance: Notifications.AndroidImportance.DEFAULT,
-    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+    importance: AndroidImportance.DEFAULT,
+    lockscreenVisibility: AndroidNotificationVisibility.PRIVATE,
     sound: 'default',
   });
 }

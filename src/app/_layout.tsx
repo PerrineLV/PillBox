@@ -36,7 +36,7 @@ import {
   notificationTargetOf,
 } from '@/infrastructure/reminders/local-notifications';
 import { runNotificationCommand } from '@/domain/reminders/notification-actions';
-import * as Notifications from '@/infrastructure/reminders/expo-local-notifications';
+import * as Notifications from 'expo-notifications';
 import { synchronizeIntakeReminders } from '@/infrastructure/reminders/intake-reminder-scheduler';
 import { reconcileIntakePostponements } from '@/infrastructure/intakes/intake-postponement-service';
 import { markPendingIntakesTakenForGroups } from '@/infrastructure/intakes/intake-repository';
@@ -84,7 +84,6 @@ Notifications.setNotificationHandler({
 });
 
 export default function RootLayout() {
-  useNotificationNavigation();
   return (
     <SupplementReferenceProvider>
       <MedicationReferenceProvider>
@@ -120,6 +119,7 @@ export default function RootLayout() {
                       }}
                     />
                   </View>
+                  <NotificationNavigation />
                   <NavigationBar />
                 </View>
               </AppLockGate>
@@ -295,13 +295,11 @@ function openNotificationTarget(target: NotificationTarget): void {
  * uniquement par `IntakeActionCoordinator` pour éviter une lecture concurrente
  * de la base pendant son écriture.
  *
- * L’appui est enregistré dès le premier rendu, mais la navigation n’a lieu
- * qu’une fois l’arbre de navigation monté. Sur un démarrage à froid déclenché
- * par une notification, la base SQLite s’ouvre encore et le verrou local peut
- * masquer le contenu : le `<Stack>` n’est pas encore rendu et Expo Router lève
- * alors une erreur fatale, ce qui empêchait l’application de s’ouvrir.
+ * Sous Expo Router 58, isReady() ne garantit plus le montage du Stack.
+ * Ce composant est monté avec lui après ouverture de SQLite et déverrouillage.
+ * La dernière réponse native permet de reprendre un appui survenu avant le montage.
  */
-function useNotificationNavigation(): void {
+function NotificationNavigation() {
   const navigationRef = useNavigationContainerRef();
   useEffect(() => {
     const navigation = createDeferredNotificationNavigation({
@@ -336,16 +334,13 @@ function useNotificationNavigation(): void {
     const responses = Notifications.addNotificationResponseReceivedListener(
       (response) => handle(response),
     );
-    const unsubscribeReady = navigationRef.addListener('ready', () =>
-      navigation.flush(),
-    );
     const unsubscribeState = navigationRef.addListener('state', () =>
       navigation.flush(),
     );
     return () => {
       responses.remove();
-      unsubscribeReady();
       unsubscribeState();
     };
   }, [navigationRef]);
+  return null;
 }
