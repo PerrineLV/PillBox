@@ -27,7 +27,7 @@ export async function logCrash(error: unknown): Promise<void> {
     const next = [safeEntry(error), ...entries].slice(0, MAX_ENTRIES);
     const file = logFile();
     file.create({ intermediates: true, overwrite: true });
-    file.write(JSON.stringify(next));
+    file.writeSync(JSON.stringify(next));
   } catch {
     // Le journal ne doit jamais masquer le crash d'origine.
   }

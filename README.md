@@ -83,7 +83,7 @@ Les dates de renouvellement issues d'une ordonnance sont des échéances de suiv
 
 ## Développement
 
-Installer les dépendances :
+Utiliser Node.js 22.24.0 (voir `.nvmrc`) avec npm 10.9.9 et Expo Go pour le SDK 58. Avec nvm, lancer `nvm install` puis `nvm use` à la racine du projet avant d’installer les dépendances.
 
 ```bash
 npm ci

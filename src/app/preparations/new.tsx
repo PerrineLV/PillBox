@@ -5,7 +5,7 @@ import { useSQLiteContext } from 'expo-sqlite';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Text, type ScrollView, View } from 'react-native';
+import { Text, type ScrollViewInstance, View } from 'react-native';
 
 import { GenericMatchConfirmation } from '@/components/medications/generic-match-confirmation';
 import {
@@ -121,7 +121,7 @@ function NewPreparationScreenContent({
   const referenceDatabase = useMedicationReferenceDatabase();
   const scanner = useBarcodeScanner();
   const insets = useSafeAreaInsets();
-  const scrollRef = useRef<ScrollView>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const autoStartAttempted = useRef(false);
   const [snapshot, setSnapshot] = useState<PreparationSnapshot | null>(null);
   const [preparationId, setPreparationId] = useState<number | null>(null);
