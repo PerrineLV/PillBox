@@ -6,6 +6,7 @@ import {
 } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
+import * as inventory from '@/domain/inventory/inventory';
 import type { Treatment } from '@/domain/treatments/treatment';
 import { queueCreatedTreatmentForPrescription } from '@/infrastructure/prescriptions/pending-new-treatment-for-prescription';
 import { listTreatments } from '@/infrastructure/treatments/treatment-repository';
@@ -218,6 +219,14 @@ describe('renouvellement d’un traitement existant', () => {
 });
 
 describe('confirmation de remplacement (ticket 48)', () => {
+  beforeEach(() => {
+    jest.spyOn(inventory, 'todayIso').mockReturnValue('2026-08-01');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   function overlapRow(overrides: Record<string, unknown> = {}) {
     return {
       id: 7,
