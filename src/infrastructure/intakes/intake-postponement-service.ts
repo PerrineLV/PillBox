@@ -1,6 +1,9 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { pendingIntakeCountForGroups } from '@/domain/intakes/intake-tracking';
+import {
+  type IntakeGroupKey,
+  pendingIntakeCountForGroups,
+} from '@/domain/intakes/intake-tracking';
 import type { IntakeSlot } from '@/domain/treatments/treatment';
 import {
   deleteIntakePostponement,
@@ -65,13 +68,34 @@ export async function reconcileIntakePostponements(
   database: SQLiteDatabase,
   now = new Date(),
   refreshExisting = false,
+  groups?: readonly IntakeGroupKey[],
 ): Promise<void> {
   const values = await listIntakePostponements(database);
   for (const value of values) {
+    if (
+      groups &&
+      !groups.some(
+        (group) => group.date === value.date && group.slot === value.slot,
+      )
+    )
+      continue;
     if (new Date(value.scheduledAt) <= now) continue;
     const pending = await countPendingIntakes(database, value.date, value.slot);
     if (pending === 0) {
-      await cancelIntakePostponement(database, value.date, value.slot);
+      // Conserver l'heure du report pour une annulation avant échéance.
+      // Une modification du traitement peut, elle, le rendre inapplicable.
+      if (groups && value.notificationId !== null) {
+        await cancelScheduledNotifications([value.notificationId]);
+        await saveIntakePostponement(database, {
+          ...value,
+          notificationId: null,
+        });
+      } else if (
+        !groups &&
+        (refreshExisting || value.notificationId !== null)
+      ) {
+        await cancelIntakePostponement(database, value.date, value.slot);
+      }
       continue;
     }
     if (value.notificationId !== null && !refreshExisting) continue;

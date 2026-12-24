@@ -37,7 +37,10 @@ import {
 } from '@/infrastructure/reminders/local-notifications';
 import { runNotificationCommand } from '@/domain/reminders/notification-actions';
 import * as Notifications from 'expo-notifications';
-import { synchronizeIntakeReminders } from '@/infrastructure/reminders/intake-reminder-scheduler';
+import {
+  refreshAfterIntakeChange,
+  synchronizeIntakeReminders,
+} from '@/infrastructure/reminders/intake-reminder-scheduler';
 import { reconcileIntakePostponements } from '@/infrastructure/intakes/intake-postponement-service';
 import { markPendingIntakesTakenForGroups } from '@/infrastructure/intakes/intake-repository';
 import { logCrash } from '@/infrastructure/logging/crash-logger';
@@ -221,9 +224,19 @@ function IntakeActionCoordinator() {
         // Traitée avant la synchronisation, elle lui fournit en prime des
         // compteurs de prises en attente déjà à jour.
         validate: (groups) =>
-          queue.run(() => markPendingIntakesTakenForGroups(database, groups), {
-            first: true,
-          }),
+          queue.run(
+            async () => {
+              const count = await markPendingIntakesTakenForGroups(
+                database,
+                groups,
+              );
+              await refreshAfterIntakeChange(database, groups);
+              return count;
+            },
+            {
+              first: true,
+            },
+          ),
         // Le retrait n’est pas conditionné au montage : la notification doit
         // disparaître même si l’écran a été démonté entre-temps.
         dismiss: () => dismissRespondedNotification(response),

@@ -183,3 +183,38 @@ it('conserve l’ancien report si la sauvegarde du remplacement échoue', async 
   expect(cancelScheduledNotifications).toHaveBeenCalledTimes(1);
   expect(cancelScheduledNotifications).toHaveBeenCalledWith(['new-native-id']);
 });
+
+it('suspend le report validé puis le rétablit après annulation sans toucher au midi', async () => {
+  const value = {
+    date: '2099-08-10',
+    slot: 'morning' as const,
+    scheduledAt: '2099-08-10T09:00:00Z',
+    notificationId: 'matin',
+  };
+  const now = new Date('2099-08-10T08:00:00Z');
+  const suspended = { ...value, notificationId: null };
+  jest
+    .mocked(listIntakePostponements)
+    .mockResolvedValueOnce([
+      value,
+      { ...value, slot: 'noon', notificationId: 'midi' },
+    ])
+    .mockResolvedValue([suspended]);
+  await reconcileIntakePostponements(database, now, true, [value]);
+  expect(cancelScheduledNotifications).toHaveBeenCalledTimes(1);
+  expect(cancelScheduledNotifications).toHaveBeenCalledWith(['matin']);
+  expect(saveIntakePostponement).toHaveBeenCalledWith(database, suspended);
+  await reconcileIntakePostponements(database, now);
+  expect(deleteIntakePostponement).not.toHaveBeenCalled();
+  mockedPending.mockResolvedValue([
+    { date: value.date, slot: value.slot, pending: 1 },
+  ]);
+  await reconcileIntakePostponements(database, now, true, [value]);
+  expect(mockedSchedule).toHaveBeenCalledTimes(1);
+  expect(mockedSchedule).toHaveBeenCalledWith(
+    new Date(value.scheduledAt),
+    value.date,
+    value.slot,
+    1,
+  );
+});

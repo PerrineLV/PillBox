@@ -1,3 +1,4 @@
+import { createSerialTaskQueue } from '@/infrastructure/database/serial-task-queue';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
 import {
@@ -7,6 +8,8 @@ import {
   type PlannedIntakeReminder,
 } from '@/domain/reminders/intake-reminder';
 import {
+  type IntakeGroupKey,
+  type PendingIntakeCount,
   pendingIntakeCountForGroups,
   snapshotGeneratedIntake,
 } from '@/domain/intakes/intake-tracking';
@@ -31,6 +34,45 @@ import {
   replaceScheduledReminderManifest,
 } from './intake-reminder-repository';
 
+// Le démarrage et les validations peuvent se chevaucher. Une seule opération
+// à la fois doit lire et remplacer le manifeste des notifications natives.
+const reminderQueue = createSerialTaskQueue();
+
+export function synchronizeIntakeReminders(
+  database: SQLiteDatabase,
+  now?: Date,
+) {
+  return reminderQueue.run(() => rebuildReminders(database, now));
+}
+
+export function synchronizeTreatmentIntakeReminders(
+  database: SQLiteDatabase,
+  treatmentId: number,
+  now?: Date,
+) {
+  return reminderQueue.run(() => refreshReminders(database, treatmentId, now));
+}
+
+export async function refreshAfterIntakeChange(
+  database: SQLiteDatabase,
+  groups: readonly IntakeGroupKey[],
+  now?: Date,
+): Promise<void> {
+  try {
+    await reminderQueue.run(async () => {
+      const current = now ?? new Date();
+      try {
+        await refreshReminders(database, groups, current);
+      } finally {
+        await reconcileIntakePostponements(database, current, true, groups);
+      }
+    });
+  } catch {
+    // La prise est déjà enregistrée, parfois avec un mouvement de stock.
+    // Ne pas inviter à la rejouer. Le retour au premier plan resynchronise.
+  }
+}
+
 /**
  * Recalcule l’intégralité des rappels de prise.
  *
@@ -41,7 +83,7 @@ import {
  * mais elles redeviennent utiles dès qu’elle est rendue, alors qu’une
  * suppression silencieuse serait irrécupérable sans action de l’utilisatrice.
  */
-export async function synchronizeIntakeReminders(
+async function rebuildReminders(
   database: SQLiteDatabase,
   now = new Date(),
 ): Promise<number> {
@@ -77,16 +119,8 @@ export async function synchronizeIntakeReminders(
   }[] = [];
   try {
     for (const reminder of planned) {
-      manifest.push({
-        notificationId: await scheduleIntakeReminder(
-          reminder.scheduledAt,
-          reminder.groups,
-          pendingIntakeCountForGroups(pending, reminder.groups),
-          ...(reminderNeedsBoxSelection(reminder, treatments) ? [true] : []),
-        ),
-        scheduledAt: reminder.scheduledAt.toISOString(),
-        treatmentIds: reminder.treatmentIds,
-      });
+      const item = await schedulePending(reminder, treatments, pending);
+      if (item) manifest.push(item);
     }
     await replaceScheduledReminderManifest(database, manifest);
     return manifest.length;
@@ -97,14 +131,15 @@ export async function synchronizeIntakeReminders(
   }
 }
 
-/** Reprogramme uniquement les instants auxquels le traitement participe avant ou après sa modification. */
-export async function synchronizeTreatmentIntakeReminders(
+async function refreshReminders(
   database: SQLiteDatabase,
-  treatmentId: number,
+  change: number | readonly IntakeGroupKey[],
   now = new Date(),
 ): Promise<number> {
   const existing = await listScheduledReminderManifest(database);
+  const groups = typeof change === 'number' ? undefined : change;
   if (!(await isIntakeRemindersEnabled(database))) {
+    if (groups) return existing.length;
     await cancelScheduledNotifications(
       existing.map((item) => item.notificationId),
     );
@@ -117,7 +152,7 @@ export async function synchronizeTreatmentIntakeReminders(
   if ((await getLocalNotificationPermission()) !== 'granted') {
     return existing.length;
   }
-  await reconcileIntakePostponements(database, now, true);
+  if (!groups) await reconcileIntakePostponements(database, now, true);
   const until = new Date(now);
   until.setDate(until.getDate() + INTAKE_REMINDER_HORIZON_DAYS);
   const treatments = await listTreatments(database);
@@ -127,43 +162,79 @@ export async function synchronizeTreatmentIntakeReminders(
     now,
     until,
   );
-  await materializePlannedIntakes(database, treatments, desired, now, until);
+  if (!groups)
+    await materializePlannedIntakes(database, treatments, desired, now, until);
+  const affectedTimes = new Set<string>();
+  if (typeof change === 'number') {
+    for (const item of existing)
+      if (item.treatmentIds.includes(change))
+        affectedTimes.add(item.scheduledAt);
+  }
+  for (const item of desired) {
+    const affected =
+      typeof change === 'number'
+        ? item.treatmentIds.includes(change)
+        : item.scheduledAt > now &&
+          item.groups.some((group) =>
+            change.some(
+              (key) => key.date === group.date && key.slot === group.slot,
+            ),
+          );
+    if (affected) affectedTimes.add(item.scheduledAt.toISOString());
+  }
+  if (!affectedTimes.size) return existing.length;
+  const dates = groups?.map((group) => group.date).sort();
   const pending = await listPendingIntakeCounts(
     database,
-    localCivilDate(now),
-    localCivilDate(until),
+    dates?.[0] ?? localCivilDate(now),
+    dates?.at(-1) ?? localCivilDate(until),
   );
-  const affectedTimes = new Set<string>();
-  for (const item of existing)
-    if (item.treatmentIds.includes(treatmentId))
-      affectedTimes.add(item.scheduledAt);
-  for (const item of desired)
-    if (item.treatmentIds.includes(treatmentId))
-      affectedTimes.add(item.scheduledAt.toISOString());
   const removed = existing.filter((item) =>
     affectedTimes.has(item.scheduledAt),
-  );
-  await cancelScheduledNotifications(
-    removed.map((item) => item.notificationId),
   );
   const manifest = existing.filter(
     (item) => !affectedTimes.has(item.scheduledAt),
   );
-  for (const reminder of desired.filter((item) =>
-    affectedTimes.has(item.scheduledAt.toISOString()),
-  ))
-    manifest.push({
-      notificationId: await scheduleIntakeReminder(
-        reminder.scheduledAt,
-        reminder.groups,
-        pendingIntakeCountForGroups(pending, reminder.groups),
-        ...(reminderNeedsBoxSelection(reminder, treatments) ? [true] : []),
-      ),
-      scheduledAt: reminder.scheduledAt.toISOString(),
-      treatmentIds: reminder.treatmentIds,
-    });
-  await replaceScheduledReminderManifest(database, manifest);
-  return manifest.length;
+  const created: string[] = [];
+  try {
+    for (const reminder of desired) {
+      if (!affectedTimes.has(reminder.scheduledAt.toISOString())) continue;
+      const item = await schedulePending(reminder, treatments, pending);
+      if (item) {
+        created.push(item.notificationId);
+        manifest.push(item);
+      }
+    }
+    await cancelScheduledNotifications(
+      removed.map((item) => item.notificationId),
+    );
+    await replaceScheduledReminderManifest(database, manifest);
+    return manifest.length;
+  } catch (error) {
+    await cancelScheduledNotifications(created);
+    throw error;
+  }
+}
+
+async function schedulePending(
+  reminder: PlannedIntakeReminder,
+  treatments: readonly Treatment[],
+  pending: readonly PendingIntakeCount[],
+) {
+  const groups = reminder.groups.filter(
+    (group) => pendingIntakeCountForGroups(pending, [group]) > 0,
+  );
+  if (!groups.length) return null;
+  return {
+    notificationId: await scheduleIntakeReminder(
+      reminder.scheduledAt,
+      groups,
+      pendingIntakeCountForGroups(pending, groups),
+      ...(reminderNeedsBoxSelection(reminder, treatments) ? [true] : []),
+    ),
+    scheduledAt: reminder.scheduledAt.toISOString(),
+    treatmentIds: reminder.treatmentIds,
+  };
 }
 
 function reminderNeedsBoxSelection(

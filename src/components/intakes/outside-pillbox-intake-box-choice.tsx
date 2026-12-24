@@ -9,6 +9,7 @@ import {
   type MedicationBox,
 } from '@/domain/inventory/inventory';
 import { takeOutsidePillboxIntake } from '@/infrastructure/intakes/intake-repository';
+import { refreshAfterIntakeChange } from '@/infrastructure/reminders/intake-reminder-scheduler';
 import { listMedicationBoxes } from '@/infrastructure/inventory/inventory-repository';
 import { listGenericEquivalenceConfirmations } from '@/infrastructure/treatments/generic-equivalence-repository';
 import {
@@ -94,6 +95,7 @@ export function OutsidePillboxIntakeBoxChoice({
         selectedBoxId,
         todayIso(),
       );
+      await refreshAfterIntakeChange(database, [record]);
       await onTaken();
     } catch (reason: unknown) {
       setError(reason instanceof Error ? reason.message : 'Prise impossible.');
