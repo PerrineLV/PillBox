@@ -58,6 +58,13 @@ updates:
           - version-update:semver-patch
           - version-update:semver-minor
           - version-update:semver-major
+      # Lors des migrations Expo, revoir la version du moteur de rendu des tests
+      # avec celle de React pour conserver leur compatibilité.
+      - dependency-name: react-test-renderer
+        update-types:
+          - version-update:semver-patch
+          - version-update:semver-minor
+          - version-update:semver-major
       - dependency-name: react-dom
         update-types:
           - version-update:semver-patch
