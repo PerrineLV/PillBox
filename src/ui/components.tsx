@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -383,10 +384,15 @@ export function AppModal({
       visible={visible}
       onRequestClose={onCancel}
     >
-      <View style={styles.modalOverlay}>
-        <View
+      <View style={[styles.modalOverlay, { paddingTop: insets.top }]}>
+        <ScrollView
           accessibilityViewIsModal
-          style={[styles.modal, { paddingBottom: insets.bottom + 26 }]}
+          keyboardShouldPersistTaps="handled"
+          style={styles.modal}
+          contentContainerStyle={[
+            styles.modalContent,
+            { paddingBottom: insets.bottom + 26 },
+          ]}
         >
           <View accessibilityElementsHidden style={styles.modalHandle} />
           <Text accessibilityRole="header" style={typography.stackTitle}>
@@ -405,7 +411,7 @@ export function AppModal({
             onPress={onCancel}
             disabled={busy}
           />
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -480,7 +486,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.disabled,
     borderColor: colors.disabled,
   },
-  buttonText: { ...typography.buttonLabel, textAlign: 'center' },
+  buttonText: { ...typography.buttonLabel, flexShrink: 1, textAlign: 'center' },
   buttonTextDisabled: { color: colors.disabledText },
   field: { gap: 6 },
   label: {
@@ -598,11 +604,14 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     borderTopLeftRadius: radii.sheet,
     borderTopRightRadius: radii.sheet,
-    gap: 12,
+    flexGrow: 0,
     maxWidth: 520,
+    width: '100%',
+  },
+  modalContent: {
+    gap: 12,
     paddingHorizontal: 20,
     paddingTop: 14,
-    width: '100%',
   },
   modalHandle: {
     alignSelf: 'center',

@@ -1177,7 +1177,11 @@ const styles = StyleSheet.create({
     backgroundColor: colors.disabled,
     borderColor: colors.disabled,
   },
-  pillButtonText: { ...typography.buttonLabel, textAlign: 'center' },
+  pillButtonText: {
+    ...typography.buttonLabel,
+    flexShrink: 1,
+    textAlign: 'center',
+  },
   pillButtonTextDisabled: { color: colors.disabledText },
   floatingSlot: {
     alignItems: 'flex-end',
