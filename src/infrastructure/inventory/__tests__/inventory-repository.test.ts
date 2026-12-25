@@ -19,6 +19,8 @@ import {
 
 import {
   addMedicationBox,
+  setMedicationBoxArchived,
+  getMedicationBox,
   adjustMedicationBox,
   deleteUnusedMedicationBox,
   discardExpiredMedicationBox,
@@ -60,20 +62,21 @@ function adapter(raw: Database.Database): SQLiteDatabase {
   return api as unknown as SQLiteDatabase;
 }
 
-async function createDatabase() {
+async function createDatabase(throughVersion = Infinity) {
   const raw = new Database(':memory:');
   raw.pragma('foreign_keys = ON');
+  const store = {
+    execute(sql: string) {
+      raw.exec(sql);
+      return Promise.resolve();
+    },
+    readAppliedVersions: () => Promise.resolve([]),
+    recordAppliedVersion: () => Promise.resolve(),
+  };
   for (const migration of SCHEMA_MIGRATIONS) {
-    await migration.up({
-      execute(sql) {
-        raw.exec(sql);
-        return Promise.resolve();
-      },
-      readAppliedVersions: () => Promise.resolve([]),
-      recordAppliedVersion: () => Promise.resolve(),
-    });
+    if (migration.version <= throughVersion) await migration.up(store);
   }
-  return { raw, database: adapter(raw) };
+  return { raw, database: adapter(raw), store };
 }
 
 const manualDraft = {
@@ -300,7 +303,7 @@ describe('suppression d’une boîte du stock', () => {
     raw.close();
   });
 
-  it('refuse de supprimer une boîte consommée par une préparation validée et oriente vers l’ajustement', async () => {
+  it('refuse de supprimer une boîte consommée par une préparation validée et oriente vers l’archivage', async () => {
     const { raw, database } = await createDatabase();
     const id = await addMedicationBox(database, manualDraft);
     const preparationId = await createPreparation(
@@ -323,11 +326,18 @@ describe('suppression d’une boîte du stock', () => {
       'KEEP_USED_IN_PREPARATION',
     );
     await expect(deleteUnusedMedicationBox(database, id)).rejects.toThrow(
-      'ajustez sa quantité restante à 0',
+      'Utilisez « Archiver »',
     );
 
     expect(await listMedicationBoxes(database)).toHaveLength(1);
-    expect(await listStockMovements(database, id)).toHaveLength(2);
+    const movements = await listStockMovements(database, id);
+    expect(movements).toHaveLength(2);
+    await setMedicationBoxArchived(database, id, true);
+    expect(await listMedicationBoxes(database)).toEqual([]);
+    expect(await listStockMovements(database, id)).toEqual(movements);
+    expect(
+      raw.prepare('SELECT box_id FROM preparation_box_usages').get(),
+    ).toEqual({ box_id: id });
     raw.close();
   });
 
@@ -351,6 +361,9 @@ describe('suppression d’une boîte du stock', () => {
 
     expect(await getMedicationBoxRemovalAction(database, id)).toBe(
       'KEEP_IN_DRAFT_PREPARATION',
+    );
+    await expect(setMedicationBoxArchived(database, id, true)).rejects.toThrow(
+      'Corrigez le prélèvement',
     );
     await expect(deleteUnusedMedicationBox(database, id)).rejects.toThrow(
       'préparation en cours',
@@ -569,6 +582,11 @@ it('conserve la prise hors pilulier et son mouvement après déstockage du resta
       quantityHalfUnits: 1,
     };
     await materializeIntakeSnapshots(database, [intake]);
+    await setMedicationBoxArchived(database, id, true);
+    await expect(
+      takeOutsidePillboxIntake(database, intake.key, id, '2027-12-30'),
+    ).rejects.toThrow();
+    await setMedicationBoxArchived(database, id, false);
     await takeOutsidePillboxIntake(database, intake.key, id, '2027-12-30');
     const records = raw.prepare('SELECT * FROM intake_records').all();
     const movements = await listStockMovements(database, id);
@@ -578,6 +596,75 @@ it('conserve la prise hors pilulier et son mouvement après déstockage du resta
       movements,
     );
     expect((await listMedicationBoxes(database))[0].remainingQuantity).toBe(0);
+  } finally {
+    raw.close();
+  }
+});
+
+it('archive sans consommation, persiste au redémarrage et annule sans modifier la quantité', async () => {
+  const { raw, database } = await createDatabase();
+  const id = await addMedicationBox(database, manualDraft);
+  const other = await addMedicationBox(database, {
+    ...manualDraft,
+    lot: 'autre',
+  });
+  const before = await getMedicationBox(database, id);
+  const movements = await listStockMovements(database, id);
+  expect(await setMedicationBoxArchived(database, id, true)).toBe(true);
+  expect(await setMedicationBoxArchived(database, id, true)).toBe(false);
+  const reopened = new Database(raw.serialize());
+  raw.close();
+  const db = adapter(reopened);
+  try {
+    expect((await listMedicationBoxes(db)).map((box) => box.id)).toEqual([
+      other,
+    ]);
+    expect(await getMedicationBox(db, id)).toEqual({
+      ...before,
+      archived: true,
+    });
+    await expect(
+      adjustMedicationBox(db, id, 0, 'MANUAL_ADJUSTMENT', 'Test'),
+    ).rejects.toThrow();
+    await expect(deleteUnusedMedicationBox(db, id)).rejects.toThrow();
+    const preparationId = await createPreparation(
+      db,
+      weekSnapshot('2026-08-10'),
+    );
+    await expect(
+      savePreparationProgress(db, preparationId, {
+        specialtyCis: manualDraft.specialtyCis,
+        boxId: id,
+        quantityHalfUnits: 7,
+        verification: 'MANUAL',
+        scanRaw: null,
+        nonFefoAcknowledged: false,
+        matchedCis: null,
+        matchedSpecialtyName: null,
+      }),
+    ).rejects.toThrow('archivée');
+    expect(await setMedicationBoxArchived(db, id, false)).toBe(true);
+    expect(await setMedicationBoxArchived(db, id, false)).toBe(false);
+    expect(await getMedicationBox(db, id)).toEqual(before);
+    expect(await listMedicationBoxes(db)).toHaveLength(2);
+    expect(await listStockMovements(db, id)).toEqual(movements);
+  } finally {
+    reopened.close();
+  }
+});
+
+it('la migration 31 conserve les boîtes existantes dans le stock actif', async () => {
+  const { raw, database, store } = await createDatabase(30);
+  try {
+    const id = await addMedicationBox(database, manualDraft);
+    const before = raw
+      .prepare('SELECT * FROM medication_boxes WHERE id = ?')
+      .get(id);
+    await SCHEMA_MIGRATIONS.find((item) => item.version === 31)!.up(store);
+    expect(
+      raw.prepare('SELECT * FROM medication_boxes WHERE id = ?').get(id),
+    ).toEqual({ ...(before as object), archived: 0 });
+    expect(await listMedicationBoxes(database)).toHaveLength(1);
   } finally {
     raw.close();
   }

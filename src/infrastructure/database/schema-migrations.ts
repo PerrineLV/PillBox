@@ -1,6 +1,6 @@
 import type { SchemaMigration } from './migration-runner';
 
-export const LATEST_SCHEMA_VERSION = 30;
+export const LATEST_SCHEMA_VERSION = 31;
 
 export const SCHEMA_MIGRATIONS = [
   {
@@ -942,6 +942,16 @@ export const SCHEMA_MIGRATIONS = [
     async up(transaction) {
       await transaction.execute(`
         ALTER TABLE prescriptions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0
+          CHECK (archived IN (0, 1));
+      `);
+    },
+  },
+  {
+    version: 31,
+    name: 'archivage des boîtes sans mouvement de stock',
+    async up(transaction) {
+      await transaction.execute(`
+        ALTER TABLE medication_boxes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0
           CHECK (archived IN (0, 1));
       `);
     },

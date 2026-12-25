@@ -18,7 +18,6 @@ import {
 import {
   isExpired,
   todayIso,
-  type MedicationBox,
   type StockMovement,
 } from '@/domain/inventory/inventory';
 import type { TreatmentGenericEquivalence } from '@/domain/preparations/preparation';
@@ -64,7 +63,8 @@ export default function BoxDetailScreen() {
   const { showToast } = useToast();
   const { id: idParam } = useLocalSearchParams<{ id: string }>();
   const id = Number(idParam);
-  const [box, setBox] = useState<MedicationBox | null>(null);
+  const [box, setBox] =
+    useState<Awaited<ReturnType<typeof getMedicationBox>>>(null);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [treatments, setTreatments] = useState<Treatment[]>([]);
   const [equivalences, setEquivalences] = useState<
@@ -269,135 +269,146 @@ export default function BoxDetailScreen() {
         ) : null}
       </AppCard>
 
-      {expired ? (
-        <Banner level="high" title="Boîte périmée">
-          Stock utilisable : 0. Cette boîte ne pourra pas être sélectionnée
-          pendant une préparation.
+      {box.archived ? (
+        <Banner level="warning" title="Boîte archivée">
+          Quantité conservée hors du stock disponible.
         </Banner>
-      ) : null}
-      {orphan ? (
-        <Banner level="warning" title="Aucun traitement actif associé">
-          Aucun traitement actif ne correspond à ce produit : cette boîte ne
-          participe à aucun calcul de besoin pour l’instant.
-        </Banner>
-      ) : null}
-      {box.productSource === 'BDPM' ? (
-        <OrphanBoxGenericMatch
-          onConfirmed={() => {
-            void load();
-            showToast(
-              'Équivalence générique confirmée pour ce traitement.',
-              'success',
-            );
-          }}
-          personalDatabase={database}
-          specialtyCis={box.specialtyCis}
-          specialtyName={box.specialtyName}
-        />
-      ) : null}
-      {box.productSource === 'BDPM' ? (
-        <GenericGroupSection cis={box.specialtyCis} />
-      ) : null}
-
-      <Section label="Ajuster le stock physique">
-        <AppCard>
-          <View style={styles.adjustRow}>
-            <Text style={styles.adjustLabel}>Nouvelle quantité restante</Text>
-            <Stepper
-              disabled={saving}
-              input={{ value: quantityText, onChangeText: setQuantityText }}
-              label="nouvelle quantité restante"
-              min={0}
-              max={Number.MAX_SAFE_INTEGER / 2}
-              onChange={(value) => setQuantityText(String(value))}
-              value={quantity}
+      ) : (
+        <>
+          {expired ? (
+            <Banner level="high" title="Boîte périmée">
+              Stock utilisable : 0. Cette boîte ne pourra pas être sélectionnée
+              pendant une préparation.
+            </Banner>
+          ) : null}
+          {orphan ? (
+            <Banner level="warning" title="Aucun traitement actif associé">
+              Aucun traitement actif ne correspond à ce produit : cette boîte ne
+              participe à aucun calcul de besoin pour l’instant.
+            </Banner>
+          ) : null}
+          {box.productSource === 'BDPM' ? (
+            <OrphanBoxGenericMatch
+              onConfirmed={() => {
+                void load();
+                showToast(
+                  'Équivalence générique confirmée pour ce traitement.',
+                  'success',
+                );
+              }}
+              personalDatabase={database}
+              specialtyCis={box.specialtyCis}
+              specialtyName={box.specialtyName}
             />
-          </View>
-          <Text style={typography.micro}>
-            Stock final de la boîte, et non quantité à ajouter. Demi-unités
-            acceptées (exemple : 2,5).
-          </Text>
-          <AppField
-            editable={!saving}
-            label="Explication de l’ajustement"
-            multiline
-            onChangeText={setExplanation}
-            placeholder="Pourquoi le stock diffère-t-il ?"
-            value={explanation}
-          />
-          {error ? <Message tone="error">{error}</Message> : null}
-          <PillButton
-            disabled={saving}
-            label="Enregistrer l’ajustement"
-            onPress={() => void adjust()}
-          />
-          <PillButton
-            disabled={saving}
-            label="Annuler la saisie"
-            onPress={() => {
-              setQuantityText(String(box.remainingQuantity));
-              setExplanation('');
-              setError(null);
+          ) : null}
+          {box.productSource === 'BDPM' ? (
+            <GenericGroupSection cis={box.specialtyCis} />
+          ) : null}
+
+          <Section label="Ajuster le stock physique">
+            <AppCard>
+              <View style={styles.adjustRow}>
+                <Text style={styles.adjustLabel}>
+                  Nouvelle quantité restante
+                </Text>
+                <Stepper
+                  disabled={saving}
+                  input={{ value: quantityText, onChangeText: setQuantityText }}
+                  label="nouvelle quantité restante"
+                  min={0}
+                  max={Number.MAX_SAFE_INTEGER / 2}
+                  onChange={(value) => setQuantityText(String(value))}
+                  value={quantity}
+                />
+              </View>
+              <Text style={typography.micro}>
+                Stock final de la boîte, et non quantité à ajouter. Demi-unités
+                acceptées (exemple : 2,5).
+              </Text>
+              <AppField
+                editable={!saving}
+                label="Explication de l’ajustement"
+                multiline
+                onChangeText={setExplanation}
+                placeholder="Pourquoi le stock diffère-t-il ?"
+                value={explanation}
+              />
+              {error ? <Message tone="error">{error}</Message> : null}
+              <PillButton
+                disabled={saving}
+                label="Enregistrer l’ajustement"
+                onPress={() => void adjust()}
+              />
+              <PillButton
+                disabled={saving}
+                label="Annuler la saisie"
+                onPress={() => {
+                  setQuantityText(String(box.remainingQuantity));
+                  setExplanation('');
+                  setError(null);
+                }}
+              />
+            </AppCard>
+          </Section>
+
+          <Section label="Retirer cette boîte du stock">
+            {expired && box.remainingQuantity > 0 ? (
+              <PillButton
+                disabled={saving || deleting}
+                label="Déstocker la boîte périmée"
+                onPress={() => {
+                  setDiscardError(null);
+                  setDiscardVisible(true);
+                }}
+                tone="destructive"
+              />
+            ) : null}
+            {deleteError ? <Message tone="error">{deleteError}</Message> : null}
+            {removalAction === 'DELETE' ? (
+              <PillButton
+                disabled={deleting || saving}
+                height={46}
+                label="Supprimer cette boîte"
+                onPress={() => setDeleteConfirmationVisible(true)}
+                tone="destructive"
+              />
+            ) : blockedReason ? (
+              <Banner level="warning" title="Suppression impossible">
+                {blockedReason}
+              </Banner>
+            ) : null}
+          </Section>
+
+          <AppModal
+            visible={discardVisible}
+            title="Déstocker cette boîte périmée ?"
+            primaryLabel="Confirmer le déstockage"
+            destructive
+            busy={saving}
+            onCancel={() => {
+              if (!savingRef.current) setDiscardVisible(false);
             }}
-          />
-        </AppCard>
-      </Section>
+            onPrimary={() => void discard()}
+          >
+            <Text style={typography.detail}>
+              {`Boîte #${box.id} de ${box.specialtyName}, lot ${box.lot ?? 'non renseigné'} : retirer les ${box.remainingQuantity} unité(s) restantes pour péremption. La boîte et son historique seront conservés.`}
+            </Text>
+            {discardError ? (
+              <Message tone="error">{discardError}</Message>
+            ) : null}
+          </AppModal>
 
-      <Section label="Retirer cette boîte du stock">
-        {expired && box.remainingQuantity > 0 ? (
-          <PillButton
-            disabled={saving || deleting}
-            label="Déstocker la boîte périmée"
-            onPress={() => {
-              setDiscardError(null);
-              setDiscardVisible(true);
+          <BoxDeletionConfirmation
+            box={box}
+            onCancel={() => setDeleteConfirmationVisible(false)}
+            onConfirm={() => {
+              setDeleteConfirmationVisible(false);
+              void remove();
             }}
-            tone="destructive"
+            visible={deleteConfirmationVisible}
           />
-        ) : null}
-        {deleteError ? <Message tone="error">{deleteError}</Message> : null}
-        {removalAction === 'DELETE' ? (
-          <PillButton
-            disabled={deleting || saving}
-            height={46}
-            label="Supprimer cette boîte"
-            onPress={() => setDeleteConfirmationVisible(true)}
-            tone="destructive"
-          />
-        ) : blockedReason ? (
-          <Banner level="warning" title="Suppression impossible">
-            {blockedReason}
-          </Banner>
-        ) : null}
-      </Section>
-
-      <AppModal
-        visible={discardVisible}
-        title="Déstocker cette boîte périmée ?"
-        primaryLabel="Confirmer le déstockage"
-        destructive
-        busy={saving}
-        onCancel={() => {
-          if (!savingRef.current) setDiscardVisible(false);
-        }}
-        onPrimary={() => void discard()}
-      >
-        <Text style={typography.detail}>
-          {`Boîte #${box.id} de ${box.specialtyName}, lot ${box.lot ?? 'non renseigné'} : retirer les ${box.remainingQuantity} unité(s) restantes pour péremption. La boîte et son historique seront conservés.`}
-        </Text>
-        {discardError ? <Message tone="error">{discardError}</Message> : null}
-      </AppModal>
-
-      <BoxDeletionConfirmation
-        box={box}
-        onCancel={() => setDeleteConfirmationVisible(false)}
-        onConfirm={() => {
-          setDeleteConfirmationVisible(false);
-          void remove();
-        }}
-        visible={deleteConfirmationVisible}
-      />
-
+        </>
+      )}
       <Section aside={String(movements.length)} label="Mouvements">
         <DenseList>
           {movements.map((movement, index) => (
@@ -442,9 +453,9 @@ const REMOVAL_BLOCKED_REASONS: Record<
 > = {
   DELETE: null,
   KEEP_USED_IN_PREPARATION:
-    'Cette boîte a déjà servi à une préparation : la supprimer effacerait cet historique. Pour la retirer du stock utilisable, ajustez sa quantité restante à 0 ci-dessus.',
+    'Cette boîte a déjà servi à une préparation : la supprimer effacerait cet historique. Utilisez « Archiver » dans le stock.',
   KEEP_USED_FOR_OUTSIDE_PILLBOX_INTAKE:
-    'Cette boîte a déjà servi à une prise hors pilulier : la supprimer effacerait cet historique. Pour la retirer du stock utilisable, ajustez sa quantité restante à 0 ci-dessus.',
+    'Cette boîte a déjà servi à une prise hors pilulier : la supprimer effacerait cet historique. Utilisez « Archiver » dans le stock.',
   KEEP_IN_DRAFT_PREPARATION:
     'Cette boîte est désignée dans une préparation en cours. Terminez ou annulez cette préparation avant de la supprimer.',
 };

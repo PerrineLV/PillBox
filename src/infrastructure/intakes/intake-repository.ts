@@ -205,7 +205,7 @@ export async function takeOutsidePillboxIntake(
       remaining_quantity: number;
     }>(
       `SELECT specialty_cis, expiration_date, remaining_quantity
-       FROM medication_boxes WHERE id = ?`,
+       FROM medication_boxes WHERE id = ? AND archived = 0`,
       boxId,
     );
     if (box === null) throw new Error('Boîte introuvable.');
@@ -229,7 +229,7 @@ export async function takeOutsidePillboxIntake(
     const updated = await transaction.runAsync(
       `UPDATE medication_boxes
        SET remaining_quantity = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND remaining_quantity = ?`,
+       WHERE id = ? AND archived = 0 AND remaining_quantity = ?`,
       quantityAfter,
       boxId,
       box.remaining_quantity,

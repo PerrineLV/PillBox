@@ -284,12 +284,13 @@ export async function savePreparationProgress(
 ): Promise<void> {
   assertVerificationEvidence(progress.verification, progress.scanRaw);
   assertGenericMatchConsistency(progress);
-  await database.runAsync(
+  const saved = await database.runAsync(
     `INSERT INTO preparation_progress
       (preparation_id, specialty_cis, box_id, quantity_half_units,
        verification, scan_raw, non_fefo_acknowledged, matched_cis,
        matched_specialty_name)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE EXISTS (SELECT 1 FROM medication_boxes WHERE id = ? AND archived = 0)
      ON CONFLICT(preparation_id, specialty_cis, box_id) DO UPDATE SET
        quantity_half_units = excluded.quantity_half_units,
        verification = excluded.verification,
@@ -307,7 +308,10 @@ export async function savePreparationProgress(
     progress.nonFefoAcknowledged ? 1 : 0,
     progress.matchedCis,
     progress.matchedSpecialtyName,
+    progress.boxId,
   );
+  if (saved.changes !== 1)
+    throw new Error('Boîte absente ou archivée. Choisissez une autre boîte.');
 }
 
 /**
@@ -474,7 +478,7 @@ export async function completePreparation(
           box.presentation_cip13, box.presentation_label, box.lot,
           box.expiration_date, box.remaining_quantity
          FROM preparation_progress progress
-         LEFT JOIN medication_boxes box ON box.id = progress.box_id
+         LEFT JOIN medication_boxes box ON box.id = progress.box_id AND box.archived = 0
          WHERE progress.preparation_id = ? AND progress.specialty_cis = ?
          ORDER BY progress.box_id`,
         preparationId,
@@ -526,7 +530,7 @@ export async function completePreparation(
         const update = await transaction.runAsync(
           `UPDATE medication_boxes
            SET remaining_quantity = ?, updated_at = CURRENT_TIMESTAMP
-           WHERE id = ? AND remaining_quantity = ?`,
+           WHERE id = ? AND archived = 0 AND remaining_quantity = ?`,
           quantityAfter,
           usage.box_id,
           usage.remaining_quantity,
@@ -876,7 +880,7 @@ export async function completePendingItem(
     }>(
       `SELECT specialty_cis, presentation_cip13, presentation_label, lot,
         expiration_date, remaining_quantity
-       FROM medication_boxes WHERE id = ?`,
+       FROM medication_boxes WHERE id = ? AND archived = 0`,
       contribution.boxId,
     );
     if (box === null) throw new Error('Boîte introuvable.');
@@ -895,7 +899,7 @@ export async function completePendingItem(
     const update = await transaction.runAsync(
       `UPDATE medication_boxes
        SET remaining_quantity = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND remaining_quantity = ?`,
+       WHERE id = ? AND archived = 0 AND remaining_quantity = ?`,
       quantityAfter,
       contribution.boxId,
       box.remaining_quantity,

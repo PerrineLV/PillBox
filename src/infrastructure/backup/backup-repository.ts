@@ -70,6 +70,7 @@ const TABLES = [
       'expiration_date',
       'initial_quantity',
       'remaining_quantity',
+      'archived',
       'source',
       'scan_raw',
       'created_at',
@@ -287,8 +288,17 @@ const COLUMNS_ADDED_IN_16: Readonly<Record<string, string>> = {
   preparation_box_usages: 'verification',
 };
 
+const SCHEMA_30_TABLES: readonly TableDefinition[] = TABLES.map((table) =>
+  table.name === 'medication_boxes'
+    ? {
+        ...table,
+        columns: table.columns.filter((column) => column !== 'archived'),
+      }
+    : table,
+);
+
 // Les exports antérieurs au ticket 118 ne contenaient pas les ordonnances.
-const LEGACY_TABLES = TABLES.filter(
+const LEGACY_TABLES = SCHEMA_30_TABLES.filter(
   (table) =>
     table.name !== 'prescriptions' && table.name !== 'prescription_items',
 );
@@ -333,7 +343,8 @@ function tableDefinitions(schemaVersion: number): readonly TableDefinition[] {
   if (schemaVersion === 13) return SCHEMA_13_TABLES;
   if (schemaVersion === 14) return SCHEMA_14_TABLES;
   if (schemaVersion === 15) return SCHEMA_15_TABLES;
-  return schemaVersion < 30 ? LEGACY_TABLES : TABLES;
+  if (schemaVersion < 30) return LEGACY_TABLES;
+  return schemaVersion === 30 ? SCHEMA_30_TABLES : TABLES;
 }
 
 export async function createBackup(

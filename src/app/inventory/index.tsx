@@ -1,7 +1,7 @@
 import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSQLiteContext } from 'expo-sqlite';
 import { useCallback, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { RenewalList } from '@/components/inventory/renewal-list';
 import {
@@ -29,7 +29,10 @@ import {
 import type { PrescriptionItem } from '@/domain/prescriptions/prescription';
 import { buildRenewalList } from '@/domain/renewal/renewal-list';
 import type { Treatment } from '@/domain/treatments/treatment';
-import { listMedicationBoxes } from '@/infrastructure/inventory/inventory-repository';
+import {
+  listMedicationBoxes,
+  setMedicationBoxArchived,
+} from '@/infrastructure/inventory/inventory-repository';
 import { listPreparationWeeks } from '@/infrastructure/preparations/preparation-repository';
 import { listPrescriptionItems } from '@/infrastructure/prescriptions/prescription-repository';
 import { listAllGenericEquivalenceConfirmations } from '@/infrastructure/treatments/generic-equivalence-repository';
@@ -51,6 +54,8 @@ import {
   colors,
   severity as severityScale,
   typography,
+  useToast,
+  sizes,
   type SeverityLevel,
 } from '@/ui';
 
@@ -64,6 +69,9 @@ const FILTERS: readonly { value: Filter; label: string }[] = [
 
 export default function InventoryScreen() {
   const database = useSQLiteContext();
+  const { showToast } = useToast();
+  const [stockRevision, setStockRevision] = useState(0);
+
   const { filter: filterParam } = useLocalSearchParams<{ filter?: string }>();
   const [boxes, setBoxes] = useState<MedicationBox[]>([]);
   const [loading, setLoading] = useState(true);
@@ -81,6 +89,31 @@ export default function InventoryScreen() {
     PrescriptionItem[]
   >([]);
 
+  const [archiveError, setArchiveError] = useState<{
+    id: number;
+    message: string;
+  } | null>(null);
+
+  async function changeArchive(boxId: number, archived: boolean) {
+    setArchiveError(null);
+    try {
+      const changed = await setMedicationBoxArchived(database, boxId, archived);
+      setStockRevision((value) => value + 1);
+      if (changed && archived) {
+        setBoxes((items) => items.filter((item) => item.id !== boxId));
+        showToast('Boîte archivée', 'success', {
+          label: 'Annuler',
+          onPress: () => void changeArchive(boxId, false),
+        });
+      }
+    } catch (reason: unknown) {
+      const message =
+        reason instanceof Error ? reason.message : 'Modification impossible.';
+      if (archived) setArchiveError({ id: boxId, message });
+      else showToast(message, 'error');
+    }
+  }
+
   // Une alerte de l'accueil peut ouvrir directement « À renouveler » : le
   // paramètre n'est appliqué qu'aux valeurs connues.
   useFocusEffect(
@@ -93,7 +126,9 @@ export default function InventoryScreen() {
   useFocusEffect(
     useCallback(() => {
       let active = true;
-      setLoading(true);
+      setArchiveError(null);
+      // Après archivage, garder la liste affichée pendant le recalcul.
+      if (stockRevision === 0) setLoading(true);
       Promise.all([
         listMedicationBoxes(database),
         listTreatments(database),
@@ -152,7 +187,7 @@ export default function InventoryScreen() {
       return () => {
         active = false;
       };
-    }, [database]),
+    }, [database, stockRevision]),
   );
 
   const today = todayIso();
@@ -240,7 +275,7 @@ export default function InventoryScreen() {
       {!loading && !error && filter !== 'renew' && visibleBoxes.length === 0 ? (
         <EmptyState
           description="Scannez le DataMatrix d’une boîte, ou ajoutez-la sans DataMatrix, pour suivre son lot, sa péremption et sa quantité."
-          title="Aucune boîte enregistrée"
+          title="Aucune boîte en stock"
         />
       ) : null}
       {!loading &&
@@ -256,9 +291,11 @@ export default function InventoryScreen() {
       {filter !== 'renew'
         ? groups.map((group) => (
             <MedicationStockCard
+              archiveError={archiveError}
               attachedCis={attachedCis}
               forecast={forecastsByCis.get(group.cis) ?? null}
               group={group}
+              onArchive={(id) => void changeArchive(id, true)}
               key={group.cis}
               today={today}
             />
@@ -270,11 +307,15 @@ export default function InventoryScreen() {
 
 function MedicationStockCard({
   group,
+  onArchive,
+  archiveError,
   forecast,
   attachedCis,
   today,
 }: Readonly<{
   group: MedicationGroup;
+  onArchive(id: number): void;
+  archiveError: { id: number; message: string } | null;
   forecast: MedicationForecast | null;
   attachedCis: ReadonlySet<string>;
   today: string;
@@ -324,24 +365,36 @@ function MedicationStockCard({
       ) : null}
       <View style={styles.boxes}>
         {group.boxes.map((box, index) => (
-          <DenseRow
-            chevron
-            detail={`${box.remainingQuantity}/${box.initialQuantity} · périme le ${formatLongFrenchCivilDate(box.expirationDate)} · ${box.origin === 'SCAN' ? 'scan' : 'saisie manuelle'}`}
-            first={index === 0}
-            href={{
-              pathname: '/inventory/[id]',
-              params: { id: String(box.id) },
-            }}
-            key={box.id}
-            title={`Boîte #${box.id} · lot ${box.lot ?? 'non renseigné'}`}
-            trailing={
-              isExpired(box.expirationDate, today) ? (
-                <SeverityBadge label="Périmée" level="high" />
-              ) : isOrphanBox(box, attachedCis) ? (
-                <SeverityBadge label="Sans traitement" level="warning" />
-              ) : undefined
-            }
-          />
+          <View key={box.id}>
+            <DenseRow
+              chevron
+              detail={`${box.remainingQuantity}/${box.initialQuantity} · périme le ${formatLongFrenchCivilDate(box.expirationDate)} · ${box.origin === 'SCAN' ? 'scan' : 'saisie manuelle'}`}
+              first={index === 0}
+              href={{
+                pathname: '/inventory/[id]',
+                params: { id: String(box.id) },
+              }}
+              title={`Boîte #${box.id} · lot ${box.lot ?? 'non renseigné'}`}
+              trailing={
+                isExpired(box.expirationDate, today) ? (
+                  <SeverityBadge label="Périmée" level="high" />
+                ) : isOrphanBox(box, attachedCis) ? (
+                  <SeverityBadge label="Sans traitement" level="warning" />
+                ) : undefined
+              }
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Archiver la boîte numéro ${box.id}, lot ${box.lot ?? 'non renseigné'}`}
+              onPress={() => onArchive(box.id)}
+              style={styles.archive}
+            >
+              <Text style={styles.archiveLabel}>Archiver</Text>
+            </Pressable>
+            {archiveError?.id === box.id ? (
+              <Message tone="error">{archiveError.message}</Message>
+            ) : null}
+          </View>
         ))}
       </View>
     </AppCard>
@@ -419,6 +472,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   detail: { ...typography.detail, flex: 1, minWidth: 0 },
+  archive: {
+    alignSelf: 'flex-end',
+    minHeight: sizes.minTouch,
+    justifyContent: 'center',
+    paddingHorizontal: 10,
+  },
+  archiveLabel: { ...typography.itemTitle, color: colors.brand },
   boxes: {
     borderTopColor: colors.hairline,
     borderTopWidth: 1,

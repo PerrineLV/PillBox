@@ -121,7 +121,9 @@ function withoutSchema16Columns(
           name,
           rows.map((row) =>
             Object.fromEntries(
-              Object.entries(row).filter(([key]) => key !== column),
+              Object.entries(row).filter(
+                ([key]) => key !== column && key !== 'archived',
+              ),
             ),
           ),
         ];
@@ -133,6 +135,7 @@ describe('sauvegarde et restauration personnelles', () => {
   it('effectue un round-trip sans perdre de donnée ni les identifiants', async () => {
     const source = await database();
     seed(source.raw);
+    source.raw.exec('UPDATE medication_boxes SET archived = 1 WHERE id = 30');
     const backup = await createBackup(
       source.database,
       '2026-08-09T10:00:00.000Z',
@@ -155,6 +158,10 @@ describe('sauvegarde et restauration personnelles', () => {
     );
 
     expect(after.tables).toEqual(backup.tables);
+    expect(after.tables.medication_boxes[0]).toMatchObject({
+      archived: 1,
+      remaining_quantity: 29.5,
+    });
     expect(safetyCopies).toBe(1);
     expect(target.raw.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     source.raw.close();
@@ -422,4 +429,43 @@ it('accepte les anciens exports sans ordonnances et ne conserve pas celles de la
   await restoreBackup(source.database, parsed.backup, async () => {});
   expect(source.raw.prepare('SELECT * FROM prescriptions').all()).toEqual([]);
   source.raw.close();
+});
+
+it('restaure les boîtes du schéma 30 dans le stock actif', async () => {
+  const source = await database();
+  try {
+    seed(source.raw);
+    const current = await createBackup(
+      source.database,
+      '2026-10-16T12:00:00.000Z',
+      digest,
+    );
+    const contents = {
+      metadata: { ...current.metadata, schemaVersion: 30 },
+      tables: {
+        ...current.tables,
+        medication_boxes: current.tables.medication_boxes.map(
+          ({ archived: _archived, ...row }) => row,
+        ),
+      },
+    };
+    const legacy = {
+      ...contents,
+      integrity: {
+        algorithm: 'SHA-256',
+        checksum: await digest(stableStringify(contents)),
+      },
+    };
+    const parsed = await parseAndValidateBackup(JSON.stringify(legacy), digest);
+    await restoreBackup(source.database, parsed.backup, async () => {});
+    expect(
+      source.raw
+        .prepare(
+          'SELECT archived, remaining_quantity FROM medication_boxes WHERE id = 30',
+        )
+        .get(),
+    ).toEqual({ archived: 0, remaining_quantity: 29.5 });
+  } finally {
+    source.raw.close();
+  }
 });
