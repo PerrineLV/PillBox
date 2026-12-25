@@ -434,3 +434,20 @@ function isBoxOrigin(value: string): value is MedicationBoxOrigin {
 const BOX_SELECT = `SELECT id, specialty_cis, specialty_name, pharmaceutical_form,
   product_type, product_source, presentation_cip13, presentation_label, lot, expiration_date,
   initial_quantity, remaining_quantity, source, scan_raw, archived FROM medication_boxes`;
+
+/** Toutes les dates déjà saisies, y compris pour les boîtes épuisées ou archivées. */
+export async function listLotExpirations(
+  database: SQLiteDatabase,
+  cip13: string,
+  lot: string,
+) {
+  if (!lot.trim()) return [];
+  const rows = await database.getAllAsync<{ expiration_date: string }>(
+    `SELECT DISTINCT expiration_date FROM medication_boxes
+  WHERE product_source='BDPM' AND presentation_cip13=? AND trim(lot)=?
+  ORDER BY expiration_date`,
+    cip13,
+    lot.trim(),
+  );
+  return rows.map((row) => row.expiration_date);
+}

@@ -20,6 +20,7 @@ import {
 import {
   updateSupplementLot,
   addMedicationBox,
+  listLotExpirations,
   setMedicationBoxArchived,
   getMedicationBox,
   adjustMedicationBox,
@@ -769,3 +770,47 @@ it.each(['MEDICATION', 'OTHER', 'SUPPLEMENT'])(
     }
   },
 );
+
+it('retrouve chaque date du lot exact, même archivé ou épuisé, sans mélanger les présentations', async () => {
+  const { database, raw } = await createDatabase();
+  try {
+    const id = await addMedicationBox(database, manualDraft);
+    await setMedicationBoxArchived(database, id, true);
+    const second = await addMedicationBox(database, {
+      ...manualDraft,
+      expirationDate: '2028-03-01',
+    });
+    raw
+      .prepare('UPDATE medication_boxes SET remaining_quantity=0 WHERE id=?')
+      .run(second);
+    await addMedicationBox(database, {
+      ...manualDraft,
+      presentationCip13: '3400000000002',
+      expirationDate: '2029-01-01',
+    });
+    await addMedicationBox(database, { ...manualDraft, lot: 'AUTRE' });
+    expect(
+      await listLotExpirations(
+        database,
+        manualDraft.presentationCip13,
+        ' LOT-MANUEL ',
+      ),
+    ).toEqual(['2027-12-31', '2028-03-01']);
+    expect(
+      await listLotExpirations(
+        database,
+        manualDraft.presentationCip13,
+        'lot-manuel',
+      ),
+    ).toEqual([]);
+    expect(
+      await listLotExpirations(
+        database,
+        manualDraft.presentationCip13,
+        'AUTRE',
+      ),
+    ).toEqual(['2027-12-31']);
+  } finally {
+    raw.close();
+  }
+});
