@@ -12,7 +12,13 @@ import { isExpired } from '@/domain/inventory/inventory';
 import { isIntakeSlot, type IntakeSlot } from '@/domain/treatments/treatment';
 import { applicableIntakeSql } from './applicable-intake-sql';
 
+function removedSql(alias = 'intake_records') {
+  return `EXISTS(SELECT 1 FROM preparation_items pi WHERE pi.source_treatment_id=${alias}.source_treatment_id
+ AND pi.intake_date=${alias}.intake_date AND pi.slot=${alias}.slot AND pi.removed_at IS NOT NULL)`;
+}
+
 type IntakeRow = {
+  removed: number;
   intake_key: string;
   source_treatment_id: number;
   intake_date: string;
@@ -77,7 +83,7 @@ export async function listIntakeRecordsForGroups(
 ): Promise<IntakeRecord[]> {
   if (slots.length === 0) return [];
   const rows = await database.getAllAsync<IntakeRow>(
-    `SELECT * FROM intake_records WHERE intake_date = ?
+    `SELECT *, ${removedSql()} AS removed FROM intake_records WHERE intake_date = ?
      AND slot IN (${slots.map(() => '?').join(', ')})
      AND (status <> 'UNSET' OR ${applicableIntakeSql()})
      ORDER BY slot, specialty_name, source_treatment_id`,
@@ -108,7 +114,7 @@ export async function listIntakeHistory(
     parameters.push(filters.treatmentId);
   }
   const rows = await database.getAllAsync<IntakeRow>(
-    `SELECT * FROM intake_records WHERE ${conditions.join(' AND ')}
+    `SELECT *, ${removedSql()} AS removed FROM intake_records WHERE ${conditions.join(' AND ')}
      ORDER BY intake_date DESC, slot DESC, specialty_name`,
     ...parameters,
   );
@@ -126,7 +132,7 @@ export async function updateIntakeStatus(
     included_in_pillbox: number;
     has_stock_consumption: number;
   }>(
-    `SELECT treatment.dosage_kind, treatment.included_in_pillbox,
+    `SELECT treatment.dosage_kind, (treatment.included_in_pillbox AND NOT ${removedSql()}) AS included_in_pillbox,
       EXISTS(
         SELECT 1 FROM stock_movements
         WHERE intake_key = intake_records.intake_key
@@ -184,7 +190,7 @@ export async function takeOutsidePillboxIntake(
     }>(
       `SELECT intake.source_treatment_id, intake.specialty_cis, intake.specialty_name,
         intake.quantity_half_units, intake.status, treatment.dosage_kind,
-        treatment.included_in_pillbox
+        (treatment.included_in_pillbox AND NOT ${removedSql('intake')}) AS included_in_pillbox
        FROM intake_records intake
        JOIN treatments treatment ON treatment.id = intake.source_treatment_id
        WHERE intake.intake_key = ?
@@ -305,6 +311,7 @@ export async function markPendingIntakesTakenForGroups(
      SET status = 'TAKEN', updated_at = CURRENT_TIMESTAMP
      WHERE status = ? AND (${groupCondition})
        AND ${applicableIntakeSql()}
+       AND NOT ${removedSql()}
        AND NOT EXISTS (
          SELECT 1 FROM treatments
          WHERE treatments.id = intake_records.source_treatment_id
@@ -329,9 +336,10 @@ export async function listPendingIntakeCounts(
   const rows = await database.getAllAsync<{
     intake_date: string;
     slot: string;
+    removed: number;
     pending: number;
   }>(
-    `SELECT intake_date, slot, COUNT(*) AS pending FROM intake_records
+    `SELECT intake_date, slot, COUNT(*) AS pending,MAX(${removedSql()}) AS removed FROM intake_records
      WHERE status = ? AND intake_date BETWEEN ? AND ?
        AND ${applicableIntakeSql()}
      GROUP BY intake_date, slot`,
@@ -342,7 +350,12 @@ export async function listPendingIntakeCounts(
   return rows.map((row) => {
     if (!isIntakeSlot(row.slot))
       throw new Error('La base locale contient un créneau invalide.');
-    return { date: row.intake_date, slot: row.slot, pending: row.pending };
+    return {
+      date: row.intake_date,
+      slot: row.slot,
+      pending: row.pending,
+      ...(row.removed ? { removedFromPillbox: true } : {}),
+    };
   });
 }
 
@@ -437,6 +450,7 @@ function hydrateIntake(row: IntakeRow): IntakeRecord {
   if (!isIntakeSlot(row.slot) || !isIntakeStatus(row.status))
     throw new Error('La base locale contient une prise invalide.');
   return {
+    ...(row.removed ? { removedFromPillbox: true } : {}),
     key: row.intake_key,
     treatmentId: row.source_treatment_id,
     date: row.intake_date,

@@ -125,7 +125,8 @@ export default function IntakeHistoryScreen() {
   function isOutsidePillbox(record: IntakeRecord): boolean {
     const treatment = treatments.find((item) => item.id === record.treatmentId);
     return (
-      treatment?.dosageKind === 'SCHEDULED' && !treatment.includedInPillbox
+      record.removedFromPillbox ||
+      (treatment?.dosageKind === 'SCHEDULED' && !treatment.includedInPillbox)
     );
   }
 

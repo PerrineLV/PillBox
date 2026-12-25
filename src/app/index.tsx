@@ -281,7 +281,8 @@ export default function HomeScreen() {
   async function toggleIntake(record: IntakeRecord): Promise<void> {
     if (
       record.status !== 'TAKEN' &&
-      data?.outsidePillboxTreatmentIds.has(record.treatmentId)
+      (record.removedFromPillbox ||
+        data?.outsidePillboxTreatmentIds.has(record.treatmentId))
     ) {
       setBoxChoiceRecord(record);
       return;

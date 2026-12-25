@@ -44,6 +44,8 @@ export type PreparationHistoryEntry = Readonly<{
   endDate: string;
   completedAt: string;
   medications: readonly Readonly<{
+    returnedHalfUnits?: number;
+    removedHalfUnits?: number;
     specialtyCis: string;
     specialtyName: string;
     quantityHalfUnits: number;
@@ -977,6 +979,8 @@ export async function listPreparationHistory(
       specialty_cis: string;
       specialty_name: string;
       quantity_half_units: number;
+      returned_half_units: number;
+      removed: number;
       box_id: number;
       presentation_cip13: string;
       presentation_label: string;
@@ -988,8 +992,9 @@ export async function listPreparationHistory(
     }>(
       `SELECT specialty_cis, specialty_name, quantity_half_units, box_id,
         presentation_cip13, presentation_label, lot, expiration_date, verification,
-        matched_cis, matched_specialty_name
-       FROM preparation_box_usages WHERE preparation_id = ?
+        matched_cis, matched_specialty_name, returned_half_units,
+        (SELECT SUM(quantity_half_units) FROM preparation_items i WHERE i.preparation_id=u.preparation_id AND i.specialty_cis=u.specialty_cis AND i.removed_at IS NOT NULL) removed
+       FROM preparation_box_usages u WHERE preparation_id = ?
        ORDER BY specialty_name, box_id`,
       preparation.id,
     );
@@ -1002,6 +1007,12 @@ export async function listPreparationHistory(
         specialtyCis: item.specialty_cis,
         specialtyName: item.specialty_name,
         quantityHalfUnits: item.quantity_half_units,
+        ...(item.removed
+          ? {
+              removedHalfUnits: item.removed,
+              returnedHalfUnits: item.returned_half_units,
+            }
+          : {}),
         boxId: item.box_id,
         presentationCip13: item.presentation_cip13,
         presentationLabel: item.presentation_label,

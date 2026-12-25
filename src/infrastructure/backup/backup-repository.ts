@@ -289,31 +289,68 @@ const COLUMNS_ADDED_IN_16: Readonly<Record<string, string>> = {
 };
 
 // Les exports précédents omettaient la provenance et le type des produits.
-const TABLES: readonly TableDefinition[] = SCHEMA_31_TABLES.map((table) => {
-  if (table.name === 'stock_movements')
-    return { ...table, columns: [...table.columns, 'lot', 'intake_key'] };
-  if (table.name === 'treatments')
-    return {
-      ...table,
-      columns: [
-        ...table.columns,
-        'product_source',
-        'product_type',
-        'external_id',
-        'barcode',
-        'product_notes',
-        'dosage_kind',
-        'as_needed_max_quantity_half_units',
-        'as_needed_min_interval_hours',
-      ],
-    };
-  if (table.name === 'medication_boxes')
-    return {
-      ...table,
-      columns: [...table.columns, 'product_source', 'product_type'],
-    };
-  return table;
-});
+const SCHEMA_32_TABLES: readonly TableDefinition[] = SCHEMA_31_TABLES.map(
+  (table) => {
+    if (table.name === 'stock_movements')
+      return { ...table, columns: [...table.columns, 'lot', 'intake_key'] };
+    if (table.name === 'treatments')
+      return {
+        ...table,
+        columns: [
+          ...table.columns,
+          'product_source',
+          'product_type',
+          'external_id',
+          'barcode',
+          'product_notes',
+          'dosage_kind',
+          'as_needed_max_quantity_half_units',
+          'as_needed_min_interval_hours',
+        ],
+      };
+    if (table.name === 'medication_boxes')
+      return {
+        ...table,
+        columns: [...table.columns, 'product_source', 'product_type'],
+      };
+    return table;
+  },
+);
+
+const TABLES: readonly TableDefinition[] = [
+  ...SCHEMA_32_TABLES.map((table) => {
+    if (table.name === 'preparation_progress')
+      return {
+        ...table,
+        columns: [
+          ...table.columns,
+          'quantity_half_units',
+          'matched_cis',
+          'matched_specialty_name',
+        ],
+      };
+    if (table.name === 'preparation_items')
+      return {
+        ...table,
+        columns: [...table.columns, 'completion_status', 'removed_at'],
+      };
+    if (table.name === 'preparation_box_usages')
+      return {
+        ...table,
+        columns: [
+          ...table.columns,
+          'matched_cis',
+          'matched_specialty_name',
+          'returned_half_units',
+        ],
+      };
+    return table;
+  }),
+  {
+    name: 'treatment_lifecycle_events',
+    columns: ['id', 'treatment_id', 'event_type', 'occurred_at'],
+  },
+];
 
 const SCHEMA_30_TABLES: readonly TableDefinition[] = SCHEMA_31_TABLES.map(
   (table) =>
@@ -372,6 +409,7 @@ function tableDefinitions(schemaVersion: number): readonly TableDefinition[] {
   if (schemaVersion === 14) return SCHEMA_14_TABLES;
   if (schemaVersion === 15) return SCHEMA_15_TABLES;
   if (schemaVersion < 30) return LEGACY_TABLES;
+  if (schemaVersion === 32) return SCHEMA_32_TABLES;
   if (schemaVersion === 31) return SCHEMA_31_TABLES;
   return schemaVersion === 30 ? SCHEMA_30_TABLES : TABLES;
 }
@@ -385,7 +423,7 @@ export async function createBackup(
   const tables: Record<string, readonly BackupRow[]> = {};
   for (const table of TABLES) {
     tables[table.name] = await database.getAllAsync<BackupRow>(
-      `SELECT ${table.columns.join(', ')} FROM ${table.name}`,
+      `SELECT ${table.columns.join(', ')} FROM ${table.name}${table.name === 'preparation_progress' ? ' ORDER BY rowid' : ''}`,
     );
   }
   const contents: BackupContents = {

@@ -1,6 +1,6 @@
 import type { SchemaMigration } from './migration-runner';
 
-export const LATEST_SCHEMA_VERSION = 32;
+export const LATEST_SCHEMA_VERSION = 33;
 
 export const SCHEMA_MIGRATIONS = [
   {
@@ -970,6 +970,19 @@ export const SCHEMA_MIGRATIONS = [
           SELECT CASE WHEN COUNT(DISTINCT product_type)=1 THEN MIN(product_type) END
           FROM treatments WHERE specialty_cis=medication_boxes.specialty_cis AND product_source='MANUAL'
         ) WHERE product_source='MANUAL';
+      `);
+    },
+  },
+  {
+    version: 33,
+    name: 'retraits physiques des piluliers validés',
+    async up(transaction) {
+      await transaction.execute(`
+        ALTER TABLE preparation_items ADD COLUMN removed_at TEXT;
+        ALTER TABLE preparation_box_usages ADD COLUMN returned_half_units INTEGER NOT NULL DEFAULT 0
+          CHECK(returned_half_units BETWEEN 0 AND quantity_half_units);
+        CREATE INDEX removed_intakes_idx ON preparation_items(source_treatment_id,intake_date,slot)
+          WHERE removed_at IS NOT NULL;
       `);
     },
   },

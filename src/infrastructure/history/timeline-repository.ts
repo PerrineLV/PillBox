@@ -166,6 +166,7 @@ export async function listTimelineEvents(
       if (
         row.type !== 'BOX_ADDED' &&
         row.type !== 'MANUAL_ADJUSTMENT' &&
+        row.type !== 'OUTSIDE_PILLBOX_INTAKE' &&
         row.type !== 'CORRECTION'
       )
         throw new Error(

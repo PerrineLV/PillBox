@@ -7,6 +7,9 @@ import {
   formatFrenchDateTime,
   formatLongFrenchCivilDate,
 } from '@/components/treatments/civil-date';
+import { RemovalForm } from '@/components/preparations/removal-form';
+import type { RemovalPlan } from '@/domain/preparations/removal';
+import { readRemovalPlan } from '@/infrastructure/preparations/removal-repository';
 import { formatHalfUnits } from '@/domain/treatments/treatment';
 import {
   getPendingCompletionCases,
@@ -75,6 +78,7 @@ function groupBySpecialty(medications: readonly MedicationUsage[]): readonly {
 
 export default function PreparationHistoryScreen() {
   const database = useSQLiteContext();
+  const [removal, setRemoval] = useState<{ name: string; plan: RemovalPlan }>();
   const [history, setHistory] = useState<PreparationHistoryEntry[]>([]);
   const [pendingCases, setPendingCases] = useState<
     readonly PendingCompletionCase[]
@@ -108,6 +112,16 @@ export default function PreparationHistoryScreen() {
     }, [load]),
   );
 
+  if (removal)
+    return (
+      <RemovalForm
+        {...removal}
+        close={() => {
+          setRemoval(undefined);
+          void load();
+        }}
+      />
+    );
   return (
     <AppScreen
       header={
@@ -199,6 +213,12 @@ export default function PreparationHistoryScreen() {
                         {formatLongFrenchCivilDate(usage.expirationDate)} ·{' '}
                         {usage.presentationLabel} ({usage.presentationCip13})
                       </Text>
+                      {usage.returnedHalfUnits ? (
+                        <Text style={typography.detail}>
+                          Retour en stock ·{' '}
+                          {formatHalfUnits(usage.returnedHalfUnits)} unité(s)
+                        </Text>
+                      ) : null}
                       {usage.matchedSpecialtyName ? (
                         <Text style={typography.micro}>
                           Équivalence générique confirmée :{' '}
@@ -207,6 +227,40 @@ export default function PreparationHistoryScreen() {
                       ) : null}
                     </View>
                   ))}
+                  {group.usages[0].removedHalfUnits ? (
+                    <Text style={typography.detail}>
+                      Retiré ·{' '}
+                      {formatHalfUnits(group.usages[0].removedHalfUnits)}{' '}
+                      unité(s) dont{' '}
+                      {formatHalfUnits(
+                        group.usages[0].removedHalfUnits -
+                          group.usages.reduce(
+                            (sum, u) => sum + (u.returnedHalfUnits ?? 0),
+                            0,
+                          ),
+                      )}{' '}
+                      à éliminer
+                    </Text>
+                  ) : null}
+                  {(group.usages[0].removedHalfUnits ?? 0) <
+                  group.totalQuantityHalfUnits ? (
+                    <PillButton
+                      label="Retirer du pilulier"
+                      tone="outline"
+                      onPress={async () => {
+                        try {
+                          const plan = await readRemovalPlan(
+                            database,
+                            preparation.id,
+                            group.specialtyCis,
+                          );
+                          setRemoval({ plan, name: group.specialtyName });
+                        } catch {
+                          setError('Chargement des cases impossible.');
+                        }
+                      }}
+                    />
+                  ) : null}
                   {pending ? <PendingCompletion pending={pending} /> : null}
                 </View>
               );

@@ -28,7 +28,7 @@ export async function replaceIntakePostponement(
     throw new Error('Choisissez une heure future pour le report.');
   if ((await getLocalNotificationPermission()) !== 'granted')
     throw new Error('Les notifications ne sont pas autorisées.');
-  const pending = await countPendingIntakes(database, date, slot);
+  const { pending, removed } = await countPendingIntakes(database, date, slot);
   if (pending === 0)
     throw new Error('Aucune prise applicable à reporter pour ce créneau.');
   const previous = await getIntakePostponement(database, date, slot);
@@ -37,6 +37,7 @@ export async function replaceIntakePostponement(
     date,
     slot,
     pending,
+    ...(removed ? [true] : []),
   );
   try {
     await saveIntakePostponement(database, {
@@ -80,7 +81,11 @@ export async function reconcileIntakePostponements(
     )
       continue;
     if (new Date(value.scheduledAt) <= now) continue;
-    const pending = await countPendingIntakes(database, value.date, value.slot);
+    const { pending, removed } = await countPendingIntakes(
+      database,
+      value.date,
+      value.slot,
+    );
     if (pending === 0) {
       // Conserver l'heure du report pour une annulation avant échéance.
       // Une modification du traitement peut, elle, le rendre inapplicable.
@@ -104,6 +109,7 @@ export async function reconcileIntakePostponements(
       value.date,
       value.slot,
       pending,
+      ...(removed ? [true] : []),
     );
     try {
       await saveIntakePostponement(database, { ...value, notificationId });
@@ -121,9 +127,12 @@ async function countPendingIntakes(
   database: SQLiteDatabase,
   date: string,
   slot: IntakeSlot,
-): Promise<number> {
-  return pendingIntakeCountForGroups(
-    await listPendingIntakeCounts(database, date, date),
-    [{ date, slot }],
-  );
+) {
+  const counts = await listPendingIntakeCounts(database, date, date);
+  return {
+    pending: pendingIntakeCountForGroups(counts, [{ date, slot }]),
+    removed: counts.some(
+      (item) => item.slot === slot && item.removedFromPillbox,
+    ),
+  };
 }

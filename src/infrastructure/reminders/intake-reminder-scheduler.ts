@@ -230,7 +230,16 @@ async function schedulePending(
       reminder.scheduledAt,
       groups,
       pendingIntakeCountForGroups(pending, groups),
-      ...(reminderNeedsBoxSelection(reminder, treatments) ? [true] : []),
+      ...(reminderNeedsBoxSelection(reminder, treatments) ||
+      pending.some(
+        (item) =>
+          item.removedFromPillbox &&
+          groups.some(
+            (group) => group.date === item.date && group.slot === item.slot,
+          ),
+      )
+        ? [true]
+        : []),
     ),
     scheduledAt: reminder.scheduledAt.toISOString(),
     treatmentIds: reminder.treatmentIds,

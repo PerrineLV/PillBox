@@ -153,7 +153,10 @@ export default function PlannedIntakeScreen() {
   }, [load]);
 
   function isOutsidePillbox(record: IntakeRecord): boolean {
-    return outsidePillboxTreatmentIds.has(record.treatmentId);
+    return (
+      record.removedFromPillbox ||
+      outsidePillboxTreatmentIds.has(record.treatmentId)
+    );
   }
 
   async function toggle(record: IntakeRecord): Promise<void> {
@@ -473,7 +476,11 @@ function IntakeLine({
     `${formatHalfUnits(record.quantityHalfUnits)} unité(s)`,
     record.pharmaceuticalForm,
     record.status === 'SKIPPED' ? 'Ignorée' : null,
-    needsBoxChoice ? 'Boîte à désigner' : null,
+    record.removedFromPillbox
+      ? 'Hors pilulier'
+      : needsBoxChoice
+        ? 'Boîte à désigner'
+        : null,
   ]
     .filter((part): part is string => part !== null)
     .join(' · ');

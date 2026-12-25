@@ -100,6 +100,32 @@ function seed(raw: Database.Database): void {
   `);
 }
 
+function before33(tables: PillBoxBackup['tables']): PillBoxBackup['tables'] {
+  const { treatment_lifecycle_events: _events, ...legacy } = tables;
+  return {
+    ...legacy,
+    preparation_progress: tables.preparation_progress.map(
+      ({
+        quantity_half_units: _qty,
+        matched_cis: _cis,
+        matched_specialty_name: _name,
+        ...row
+      }) => row,
+    ),
+    preparation_items: tables.preparation_items.map(
+      ({ completion_status: _status, removed_at: _removed, ...row }) => row,
+    ),
+    preparation_box_usages: tables.preparation_box_usages.map(
+      ({
+        matched_cis: _cis,
+        matched_specialty_name: _name,
+        returned_half_units: _returned,
+        ...row
+      }) => row,
+    ),
+  };
+}
+
 function before32(tables: PillBoxBackup['tables']): PillBoxBackup['tables'] {
   const omitted = [
     'product_type',
@@ -112,7 +138,7 @@ function before32(tables: PillBoxBackup['tables']): PillBoxBackup['tables'] {
     'as_needed_min_interval_hours',
   ];
   return {
-    ...tables,
+    ...before33(tables),
     stock_movements: tables.stock_movements.map(
       ({ lot: _lot, intake_key: _key, ...row }) => row,
     ),
