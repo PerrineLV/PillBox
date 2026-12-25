@@ -195,16 +195,19 @@ describe('comparePrescriptionsForList', () => {
 });
 
 describe('séparation expiration / archivage (ticket 118)', () => {
-  it('inclut le dernier jour, conserve les dates absentes et ne déduit rien du remplacement', () => {
+  it('inclut le dernier jour, conserve les dates absentes et distingue un remplacement confirmé de l’archivage', () => {
     const items = [
       prescription({ validUntil: '2026-10-16' }),
       prescription({ id: 2, validUntil: null }),
       prescription({ id: 3, status: 'REPLACED' }),
     ];
-    expect(partitionPrescriptions(items, '2026-10-16').active).toHaveLength(3);
+    expect(partitionPrescriptions(items, '2026-10-16').active).toEqual(
+      items.slice(0, 2),
+    );
     expect(
       partitionPrescriptions(items, '2026-10-17').past.map((item) => item.id),
-    ).toEqual([1]);
+    ).toEqual([3, 1]);
+    expect(items[2].archived).toBe(false);
     expect(items[0].archived).toBe(false);
   });
   it('trie les dates de fin décroissantes, dates absentes en dernier et restaure sans changer l’expiration', () => {
@@ -226,5 +229,25 @@ describe('séparation expiration / archivage (ticket 118)', () => {
         (item) => item.id,
       ),
     ).toEqual([4, 2]);
+  });
+});
+
+it('sépare les émissions futures et inclut les deux bornes de validité', () => {
+  const today = '2026-10-16';
+  const current = prescription({ issueDate: today, validUntil: today });
+  const future = prescription({
+    id: 2,
+    issueDate: '2026-10-18',
+    validUntil: null,
+  });
+  const next = prescription({ id: 3, issueDate: '2026-10-17' });
+  const archived = { ...future, id: 4, archived: true };
+  expect(
+    partitionPrescriptions([future, archived, current, next], today),
+  ).toEqual({ active: [current], upcoming: [next, future], past: [archived] });
+  expect(partitionPrescriptions([current, next], '2026-10-17')).toEqual({
+    active: [next],
+    past: [current],
+    upcoming: [],
   });
 });

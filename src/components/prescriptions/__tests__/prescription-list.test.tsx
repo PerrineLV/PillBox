@@ -1,3 +1,4 @@
+import MoreScreen from '@/app/more';
 import { useEffect as mockUseEffect } from 'react';
 import { AppState } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
@@ -8,7 +9,7 @@ import {
   listPrescriptions,
   setPrescriptionArchived,
 } from '@/infrastructure/prescriptions/prescription-repository';
-import { AppCard } from '@/ui';
+import { AppCard, StackHeader } from '@/ui';
 
 const mockDatabase = {};
 const mockNavigate = jest.fn();
@@ -94,9 +95,7 @@ it('replie par défaut, compte, trie et conserve l’accès aux détails', async
   await mount();
   expect(visibleLabels()).toEqual(['Ordonnance 1, Expire bientôt']);
   expect(toggle().props.accessibilityState.expanded).toBe(false);
-  expect(JSON.stringify(screen.toJSON())).toContain(
-    'Ordonnances expirées et archivées (',
-  );
+  expect(JSON.stringify(screen.toJSON())).toContain('Historique (');
   await act(async () => toggle().props.onPress());
   expect(visibleLabels()).toEqual([
     'Ordonnance 1, Expire bientôt',
@@ -148,9 +147,7 @@ it('affiche les états vides et une erreur d’archivage sans retirer l’ordonn
   rows = [];
   await mount();
   await act(async () => toggle().props.onPress());
-  expect(JSON.stringify(screen.toJSON())).toContain(
-    'Aucune ordonnance expirée ou archivée',
-  );
+  expect(JSON.stringify(screen.toJSON())).toContain('Historique vide');
   await act(async () => screen.unmount());
   rows = [item(1, null)];
   await mount();
@@ -160,4 +157,49 @@ it('affiche les états vides et une erreur d’archivage sans retirer l’ordonn
   await act(async () => buttons('Archiver')[0].props.onPress());
   expect(visibleLabels()).toEqual(['Ordonnance 1, Active']);
   expect(JSON.stringify(screen.toJSON())).toContain('Échec SQLite');
+});
+
+jest.mock('@/components/updates/update-notice-provider', () => ({
+  useUpdateNoticeState: () => ({ notice: null }),
+}));
+jest.mock('@/infrastructure/preparations/preparation-repository', () => ({
+  listPreparationHistory: async () => [],
+}));
+it('affiche le même compteur dans Plus et Ordonnances à minuit, sans compter les archives, remplacements ou émissions futures', async () => {
+  jest.setSystemTime(new Date(2026, 9, 16, 23, 59, 59));
+  rows = [
+    item(1, '2026-10-16'),
+    item(2, null, true),
+    item(3, '2026-10-15'),
+    { ...item(4, null), status: 'REPLACED' },
+    { ...item(5, null), issueDate: '2026-10-18' },
+  ];
+  await mount();
+  let more: ReactTestRenderer;
+  await act(async () => {
+    more = create(<MoreScreen />);
+  });
+  try {
+    expect(visibleLabels()).toEqual([
+      'Ordonnance 1, Expire bientôt',
+      'Ordonnance 5, À venir',
+    ]);
+    function expectCount(label: string) {
+      expect(screen.root.findByType(StackHeader).props.subtitle).toBe(label);
+      expect(JSON.stringify(more.toJSON())).toContain(label);
+    }
+    expectCount('1 active');
+    await act(async () => {
+      jest.advanceTimersByTime(1000);
+    });
+    expectCount('0 active');
+    await act(async () => {
+      jest.advanceTimersByTime(86400000);
+    });
+    expectCount('1 active');
+    await act(async () => toggle().props.onPress());
+    expect(visibleLabels()).toContain('Ordonnance 4, Remplacée');
+  } finally {
+    await act(async () => more.unmount());
+  }
 });
