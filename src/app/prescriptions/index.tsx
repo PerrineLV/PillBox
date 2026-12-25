@@ -8,6 +8,7 @@ import { usePrescriptionToday } from '@/components/prescriptions/use-prescriptio
 import { formatLongFrenchCivilDate } from '@/components/treatments/civil-date';
 import {
   partitionPrescriptions,
+  activePrescriptionCountLabel,
   prescriptionHistoryLabel,
   isPrescriptionValidityApproaching,
   type Prescription,
@@ -22,6 +23,7 @@ import {
   Message,
   PillButton,
   ProgressBar,
+  Section,
   SeverityBadge,
   StackHeader,
   colors,
@@ -69,8 +71,11 @@ export default function PrescriptionsScreen() {
     }, [database, today]),
   );
 
-  const { active, past } = partitionPrescriptions(prescriptions, today);
-  const activeCount = active.length;
+  const { active, upcoming, past } = partitionPrescriptions(
+    prescriptions,
+    today,
+  );
+
   const card = (prescription: Prescription) => (
     <View key={prescription.id} style={{ gap: 8 }}>
       <PrescriptionCard prescription={prescription} today={today} />
@@ -101,7 +106,11 @@ export default function PrescriptionsScreen() {
               tone="accent"
             />
           }
-          subtitle={`${activeCount} active${activeCount > 1 ? 's' : ''}`}
+          subtitle={
+            loading || error
+              ? undefined
+              : activePrescriptionCountLabel(active.length)
+          }
           title="Ordonnances"
         />
       }
@@ -127,6 +136,9 @@ export default function PrescriptionsScreen() {
             />
           ) : null}
           {active.map(card)}
+          {upcoming.length > 0 ? (
+            <Section label="À venir">{upcoming.map(card)}</Section>
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded }}
@@ -134,7 +146,7 @@ export default function PrescriptionsScreen() {
             style={styles.historyToggle}
           >
             <Text style={typography.sectionLabel}>
-              Ordonnances expirées et archivées ({past.length})
+              Historique ({past.length})
             </Text>
             <Text style={typography.detail}>
               {expanded ? 'Replier' : 'Déplier'}
@@ -143,8 +155,8 @@ export default function PrescriptionsScreen() {
           {expanded ? (
             past.length === 0 ? (
               <EmptyState
-                title="Aucune ordonnance expirée ou archivée"
-                description="Les ordonnances expirées ou archivées apparaîtront ici."
+                title="Historique vide"
+                description="Les ordonnances expirées, remplacées ou archivées apparaîtront ici."
               />
             ) : (
               past.map(card)
@@ -161,7 +173,10 @@ function PrescriptionCard({
   today,
 }: Readonly<{ prescription: Prescription; today: string }>) {
   const { label, level } = statusOf(prescription, today);
-  const remaining = remainingDays(prescription.validUntil, today);
+  const upcoming = prescription.issueDate > today;
+  const remaining = upcoming
+    ? null
+    : remainingDays(prescription.validUntil, today);
   return (
     <AppCard
       accessibilityLabel={`${prescription.label}, ${label}`}
@@ -193,7 +208,8 @@ function PrescriptionCard({
         </>
       ) : null}
       <Text style={typography.detail}>
-        Émise le {formatLongFrenchCivilDate(prescription.issueDate)}
+        {upcoming ? 'Émission prévue le' : 'Émise le'}{' '}
+        {formatLongFrenchCivilDate(prescription.issueDate)}
         {prescription.validUntil
           ? ` · valide jusqu’au ${formatLongFrenchCivilDate(prescription.validUntil)}`
           : ' · fin de validité non renseignée'}
@@ -214,6 +230,8 @@ function statusOf(
 ): { label: string; level: SeverityLevel } {
   const historyLabel = prescriptionHistoryLabel(prescription, today);
   if (historyLabel) return { label: historyLabel, level: 'neutral' };
+  if (prescription.status === 'ACTIVE' && prescription.issueDate > today)
+    return { label: 'À venir', level: 'neutral' };
   if (
     prescription.status === 'ACTIVE' &&
     isPrescriptionValidityApproaching(prescription, today)

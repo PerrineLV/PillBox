@@ -1,6 +1,9 @@
 import type { SQLiteDatabase } from 'expo-sqlite';
 
-import { pendingIntakeCountForGroups } from '@/domain/intakes/intake-tracking';
+import {
+  type IntakeGroupKey,
+  pendingIntakeCountForGroups,
+} from '@/domain/intakes/intake-tracking';
 import type { IntakeSlot } from '@/domain/treatments/treatment';
 import {
   deleteIntakePostponement,
@@ -25,7 +28,7 @@ export async function replaceIntakePostponement(
     throw new Error('Choisissez une heure future pour le report.');
   if ((await getLocalNotificationPermission()) !== 'granted')
     throw new Error('Les notifications ne sont pas autorisées.');
-  const pending = await countPendingIntakes(database, date, slot);
+  const { pending, removed } = await countPendingIntakes(database, date, slot);
   if (pending === 0)
     throw new Error('Aucune prise applicable à reporter pour ce créneau.');
   const previous = await getIntakePostponement(database, date, slot);
@@ -34,6 +37,7 @@ export async function replaceIntakePostponement(
     date,
     slot,
     pending,
+    ...(removed ? [true] : []),
   );
   try {
     await saveIntakePostponement(database, {
@@ -65,13 +69,38 @@ export async function reconcileIntakePostponements(
   database: SQLiteDatabase,
   now = new Date(),
   refreshExisting = false,
+  groups?: readonly IntakeGroupKey[],
 ): Promise<void> {
   const values = await listIntakePostponements(database);
   for (const value of values) {
+    if (
+      groups &&
+      !groups.some(
+        (group) => group.date === value.date && group.slot === value.slot,
+      )
+    )
+      continue;
     if (new Date(value.scheduledAt) <= now) continue;
-    const pending = await countPendingIntakes(database, value.date, value.slot);
+    const { pending, removed } = await countPendingIntakes(
+      database,
+      value.date,
+      value.slot,
+    );
     if (pending === 0) {
-      await cancelIntakePostponement(database, value.date, value.slot);
+      // Conserver l'heure du report pour une annulation avant échéance.
+      // Une modification du traitement peut, elle, le rendre inapplicable.
+      if (groups && value.notificationId !== null) {
+        await cancelScheduledNotifications([value.notificationId]);
+        await saveIntakePostponement(database, {
+          ...value,
+          notificationId: null,
+        });
+      } else if (
+        !groups &&
+        (refreshExisting || value.notificationId !== null)
+      ) {
+        await cancelIntakePostponement(database, value.date, value.slot);
+      }
       continue;
     }
     if (value.notificationId !== null && !refreshExisting) continue;
@@ -80,6 +109,7 @@ export async function reconcileIntakePostponements(
       value.date,
       value.slot,
       pending,
+      ...(removed ? [true] : []),
     );
     try {
       await saveIntakePostponement(database, { ...value, notificationId });
@@ -97,9 +127,12 @@ async function countPendingIntakes(
   database: SQLiteDatabase,
   date: string,
   slot: IntakeSlot,
-): Promise<number> {
-  return pendingIntakeCountForGroups(
-    await listPendingIntakeCounts(database, date, date),
-    [{ date, slot }],
-  );
+) {
+  const counts = await listPendingIntakeCounts(database, date, date);
+  return {
+    pending: pendingIntakeCountForGroups(counts, [{ date, slot }]),
+    removed: counts.some(
+      (item) => item.slot === slot && item.removedFromPillbox,
+    ),
+  };
 }

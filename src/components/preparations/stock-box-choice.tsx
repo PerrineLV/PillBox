@@ -3,7 +3,6 @@ import { StyleSheet, Text, View } from 'react-native';
 import { formatLongFrenchCivilDate } from '@/components/treatments/civil-date';
 import { todayIso, type MedicationBox } from '@/domain/inventory/inventory';
 import { evaluateBoxAvailability } from '@/domain/preparations/preparation';
-import { productSourceFromKey } from '@/domain/treatments/treatment';
 import {
   AppCard,
   DenseList,
@@ -38,27 +37,15 @@ export function StockBoxChoice({
   scannedIdentity?: boolean;
 }) {
   const today = todayIso();
-  const isBdpm = productSourceFromKey(expectedSpecialtyCis) === 'BDPM';
   return (
     <AppCard>
       <Text style={typography.cardTitle}>
-        Boîtes enregistrées dans le stock
+        {scannedIdentity
+          ? 'Plusieurs boîtes pour ce DataMatrix'
+          : 'Choisir sans scan'}
       </Text>
       <Text style={typography.micro}>
-        {scannedIdentity ? (
-          'Plusieurs boîtes correspondent au même DataMatrix. Choisissez la boîte réellement utilisée ; le scan vérifie le produit, le lot et la péremption, mais ne distingue pas ces boîtes.'
-        ) : (
-          <>
-            Aucune lecture de DataMatrix ne sera enregistrée : les contrôles de
-            produit, de lot et de péremption restent appliqués.
-            {isBdpm
-              ? ' Un autre membre du même groupe générique officiel exige une confirmation explicite.'
-              : ''}{' '}
-            La liste privilégie les boîtes qui couvrent le besoin puis la
-            péremption la plus proche ; la boîte que vous confirmez est celle
-            retenue.
-          </>
-        )}
+        Vérifiez le lot et la péremption sur la boîte utilisée.
       </Text>
       {boxes.length === 0 ? (
         <Text style={typography.detail}>

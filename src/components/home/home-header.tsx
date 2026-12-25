@@ -51,7 +51,8 @@ export function HomeHeader({
     !entry.records.some(
       (record) =>
         record.status === 'UNSET' &&
-        outsidePillboxTreatmentIds.has(record.treatmentId),
+        (record.removedFromPillbox ||
+          outsidePillboxTreatmentIds.has(record.treatmentId)),
     );
   return (
     <View style={styles.header}>
@@ -157,9 +158,10 @@ function IntakeList({
               key={record.key}
               busy={busy}
               first={index === 0}
-              needsBoxChoice={outsidePillboxTreatmentIds.has(
-                record.treatmentId,
-              )}
+              needsBoxChoice={
+                record.removedFromPillbox ||
+                outsidePillboxTreatmentIds.has(record.treatmentId)
+              }
               onToggle={onToggle}
               record={record}
             />
@@ -225,7 +227,11 @@ function IntakeLine({
     `${formatHalfUnits(record.quantityHalfUnits)} unité(s)`,
     record.pharmaceuticalForm,
     record.status === 'SKIPPED' ? 'Ignorée' : null,
-    needsBoxChoice ? 'Boîte à désigner' : null,
+    record.removedFromPillbox
+      ? 'Hors pilulier'
+      : needsBoxChoice
+        ? 'Boîte à désigner'
+        : null,
   ]
     .filter((part): part is string => part !== null)
     .join(' · ');

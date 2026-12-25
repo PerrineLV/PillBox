@@ -712,7 +712,7 @@ describe('archivage réversible (ticket 118)', () => {
       "INSERT INTO prescriptions (label, issue_date, valid_until) VALUES ('Ancienne', '2026-01-01', '2026-02-01')",
     );
     const before = raw.prepare('SELECT * FROM prescriptions').get();
-    await SCHEMA_MIGRATIONS[SCHEMA_MIGRATIONS.length - 1].up(store);
+    await SCHEMA_MIGRATIONS.find((item) => item.version === 30)!.up(store);
     expect(raw.prepare('SELECT * FROM prescriptions').get()).toEqual({
       ...(before as object),
       archived: 0,

@@ -18,6 +18,7 @@ import {
   listIntakePostponements,
   updateIntakeStatus,
 } from '@/infrastructure/intakes/intake-repository';
+import { refreshAfterIntakeChange } from '@/infrastructure/reminders/intake-reminder-scheduler';
 import { listTreatments } from '@/infrastructure/treatments/treatment-repository';
 import {
   AppCard,
@@ -82,10 +83,9 @@ export default function IntakeHistoryScreen() {
       setTreatments(loadedTreatments);
       setReports(
         Object.fromEntries(
-          loadedReports.map((item) => [
-            `${item.date}:${item.slot}`,
-            item.scheduledAt,
-          ]),
+          loadedReports
+            .filter((item) => item.notificationId !== null)
+            .map((item) => [`${item.date}:${item.slot}`, item.scheduledAt]),
         ),
       );
       setError(null);
@@ -111,6 +111,7 @@ export default function IntakeHistoryScreen() {
     setBusyKey(record.key);
     try {
       await updateIntakeStatus(database, record.key, status);
+      await refreshAfterIntakeChange(database, [record]);
       await load();
     } catch (reason: unknown) {
       setError(
@@ -124,7 +125,8 @@ export default function IntakeHistoryScreen() {
   function isOutsidePillbox(record: IntakeRecord): boolean {
     const treatment = treatments.find((item) => item.id === record.treatmentId);
     return (
-      treatment?.dosageKind === 'SCHEDULED' && !treatment.includedInPillbox
+      record.removedFromPillbox ||
+      (treatment?.dosageKind === 'SCHEDULED' && !treatment.includedInPillbox)
     );
   }
 

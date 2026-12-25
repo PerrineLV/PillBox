@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 
 import { DuplicateLotConfirmation } from '@/components/inventory/duplicate-lot-confirmation';
+import { ManualBoxChecks } from '@/components/inventory/manual-box-checks';
 import { ExpirationField } from '@/components/inventory/expiration-field';
 import { useDuplicateLotGate } from '@/components/inventory/use-duplicate-lot-gate';
 import { GenericMatchConfirmation } from '@/components/medications/generic-match-confirmation';
@@ -43,7 +44,6 @@ import {
   AppCard,
   AppField,
   AppScreen,
-  Banner,
   EmptyState,
   LoadingState,
   Message,
@@ -287,12 +287,8 @@ function ManualBox({
 
   return (
     <AppScreen
-      header={<StackHeader subtitle="Sans DataMatrix" title={SCREEN_TITLE} />}
+      header={<StackHeader subtitle="Saisie manuelle" title={SCREEN_TITLE} />}
     >
-      <Banner level="neutral" title="Ajout sans DataMatrix">
-        La boîte sera enregistrée comme saisie manuelle. PillBox ne complétera
-        aucune information absente de la boîte.
-      </Banner>
       {error ? (
         <Message tone="error" title="Boîte non enregistrée">
           {error}
@@ -385,15 +381,14 @@ function ManualBox({
             placeholder="Ex. 30"
             value={quantity}
           />
-          <PillButton
-            disabled={
-              saving ||
-              lot.trim() === '' ||
-              expiration === '' ||
-              quantity.trim() === ''
-            }
-            label="Ajouter au stock"
-            onPress={() => void save()}
+          <ManualBoxChecks
+            key={quantity}
+            database={personalDatabase}
+            cip13={medication.cip13}
+            lot={lot}
+            expiration={expiration}
+            disabled={saving || !quantity.trim()}
+            onSave={() => void save()}
           />
         </>
       )}

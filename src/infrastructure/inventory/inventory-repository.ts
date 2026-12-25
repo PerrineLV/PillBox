@@ -16,8 +16,10 @@ import {
 import { productSourceFromKey } from '@/domain/treatments/treatment';
 
 type BoxRow = {
+  archived: number;
   id: number;
   specialty_cis: string;
+  product_type: NonNullable<MedicationBox['productType']> | null;
   product_source: 'BDPM' | 'COMPL_ALIM' | 'MANUAL';
   specialty_name: string;
   pharmaceutical_form: string | null;
@@ -45,7 +47,7 @@ export async function listMedicationBoxes(
   database: SQLiteDatabase,
 ): Promise<MedicationBox[]> {
   const rows = await database.getAllAsync<BoxRow>(
-    `${BOX_SELECT} ORDER BY specialty_name, lot, expiration_date, id`,
+    `${BOX_SELECT} WHERE archived = 0 ORDER BY specialty_name, lot, expiration_date, id`,
   );
   return rows.map(hydrateBox);
 }
@@ -53,27 +55,94 @@ export async function listMedicationBoxes(
 export async function getMedicationBox(
   database: SQLiteDatabase,
   id: number,
-): Promise<MedicationBox | null> {
+): Promise<(MedicationBox & { archived: boolean }) | null> {
   const row = await database.getFirstAsync<BoxRow>(
     `${BOX_SELECT} WHERE id = ?`,
     id,
   );
-  return row === null ? null : hydrateBox(row);
+  return row === null
+    ? null
+    : { ...hydrateBox(row), archived: row.archived === 1 };
+}
+
+/** L’archivage ne change ni la quantité physique ni le journal de stock. */
+export async function setMedicationBoxArchived(
+  database: SQLiteDatabase,
+  boxId: number,
+  archived: boolean,
+): Promise<boolean> {
+  const result = await database.runAsync(
+    `UPDATE medication_boxes SET archived = ?
+     WHERE id = ? AND archived <> ?
+       AND (? = 0 OR NOT EXISTS (
+         SELECT 1 FROM preparation_progress p
+         JOIN preparations prep ON prep.id = p.preparation_id
+         WHERE p.box_id = medication_boxes.id AND prep.status = 'DRAFT'
+       ))`,
+    Number(archived),
+    boxId,
+    Number(archived),
+    Number(archived),
+  );
+  if (result.changes === 1) return true;
+  const box = await getMedicationBox(database, boxId);
+  if (!box) throw new Error('Boîte introuvable.');
+  if (box.archived === archived) return false;
+  throw new Error(
+    'Cette boîte est utilisée dans le pilulier en cours. Corrigez le prélèvement ou terminez la préparation avant de l’archiver.',
+  );
+}
+
+export async function updateSupplementLot(
+  database: SQLiteDatabase,
+  id: number,
+  lot: string,
+) {
+  const result = await database.runAsync(
+    `UPDATE medication_boxes SET lot=?, updated_at=CURRENT_TIMESTAMP
+     WHERE id=? AND archived=0 AND source='MANUAL' AND product_type='SUPPLEMENT'
+       AND product_source IN ('MANUAL','COMPL_ALIM')
+       AND NOT EXISTS (
+         SELECT 1 FROM preparation_progress p
+         JOIN preparations prep ON prep.id=p.preparation_id
+         WHERE p.box_id=medication_boxes.id AND prep.status='DRAFT'
+       )`,
+    emptyToNull(lot),
+    id,
+  );
+  if (!result.changes)
+    throw new Error(
+      'Lot non modifiable. Vérifiez la boîte et ses prélèvements.',
+    );
 }
 
 export async function addMedicationBox(
   database: SQLiteDatabase,
   draft: MedicationBoxDraft,
 ): Promise<number> {
-  assertValidBoxDraft(draft);
+  const source =
+    draft.productSource ?? productSourceFromKey(draft.specialtyCis);
   let insert: SQLiteRunResult | null = null;
   await database.withExclusiveTransactionAsync(async (transaction) => {
+    let type: BoxRow['product_type'] =
+      source === 'COMPL_ALIM' ? 'SUPPLEMENT' : null;
+    if (source === 'MANUAL') {
+      const treatment = await transaction.getFirstAsync<
+        Pick<BoxRow, 'product_type'>
+      >(
+        `SELECT CASE WHEN COUNT(DISTINCT product_type)=1 THEN MIN(product_type) END AS product_type
+         FROM treatments WHERE specialty_cis=? AND product_source='MANUAL'`,
+        draft.specialtyCis,
+      );
+      type = treatment?.product_type ?? null;
+    }
+    assertValidBoxDraft({ ...draft, productType: type });
     insert = await transaction.runAsync(
       `INSERT INTO medication_boxes
        (specialty_cis, specialty_name, pharmaceutical_form, presentation_cip13,
         presentation_label, lot, expiration_date, initial_quantity,
-        remaining_quantity, source, scan_raw, product_source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        remaining_quantity, source, scan_raw, product_source, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       draft.specialtyCis,
       draft.specialtyName,
       draft.pharmaceuticalForm,
@@ -85,18 +154,20 @@ export async function addMedicationBox(
       draft.initialQuantity,
       draft.origin,
       draft.scanRaw ?? '',
-      draft.productSource ?? productSourceFromKey(draft.specialtyCis),
+      source,
+      type,
     );
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, 'BOX_ADDED', ?, ?, ?)`,
+       (box_id, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, 'BOX_ADDED', ?, ?, ?, ?)`,
       insert.lastInsertRowId,
       draft.initialQuantity,
       draft.initialQuantity,
       draft.origin === 'SCAN'
         ? 'Ajout de la boîte au stock après scan'
         : 'Ajout manuel de la boîte au stock',
+      emptyToNull(draft.lot),
     );
   });
   if (insert === null) throw new Error('La boîte n’a pas pu être ajoutée.');
@@ -170,19 +241,19 @@ export async function deleteUnusedMedicationBox(
 ): Promise<void> {
   await database.withExclusiveTransactionAsync(async (transaction) => {
     const box = await transaction.getFirstAsync<{ id: number }>(
-      'SELECT id FROM medication_boxes WHERE id = ?',
+      'SELECT id FROM medication_boxes WHERE id = ? AND archived = 0',
       boxId,
     );
     if (box === null) throw new Error('Boîte introuvable.');
     const action = await getMedicationBoxRemovalAction(transaction, boxId);
     if (action === 'KEEP_USED_IN_PREPARATION') {
       throw new Error(
-        'Cette boîte a déjà servi à une préparation : sa suppression effacerait cet historique. Pour la retirer du stock utilisable, ajustez sa quantité restante à 0.',
+        'Cette boîte a déjà servi à une préparation : sa suppression effacerait cet historique. Utilisez « Archiver » dans le stock.',
       );
     }
     if (action === 'KEEP_USED_FOR_OUTSIDE_PILLBOX_INTAKE') {
       throw new Error(
-        'Cette boîte a déjà servi à une prise hors pilulier : sa suppression effacerait cet historique. Pour la retirer du stock utilisable, ajustez sa quantité restante à 0.',
+        'Cette boîte a déjà servi à une prise hors pilulier : sa suppression effacerait cet historique. Utilisez « Archiver » dans le stock.',
       );
     }
     if (action === 'KEEP_IN_DRAFT_PREPARATION') {
@@ -195,7 +266,7 @@ export async function deleteUnusedMedicationBox(
       boxId,
     );
     const deleted = await transaction.runAsync(
-      'DELETE FROM medication_boxes WHERE id = ?',
+      'DELETE FROM medication_boxes WHERE id = ? AND archived = 0',
       boxId,
     );
     if (deleted.changes !== 1) {
@@ -221,12 +292,15 @@ export async function adjustMedicationBox(
   await database.withExclusiveTransactionAsync(async (transaction) => {
     const current = await transaction.getFirstAsync<{
       remaining_quantity: number;
-    }>('SELECT remaining_quantity FROM medication_boxes WHERE id = ?', boxId);
+    }>(
+      'SELECT remaining_quantity FROM medication_boxes WHERE id = ? AND archived = 0',
+      boxId,
+    );
     if (current === null) throw new Error('Boîte introuvable.');
     if (current.remaining_quantity === quantityAfter) return;
     const result = await transaction.runAsync(
       `UPDATE medication_boxes SET remaining_quantity = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND remaining_quantity = ?`,
+       WHERE id = ? AND archived = 0 AND remaining_quantity = ?`,
       quantityAfter,
       boxId,
       current.remaining_quantity,
@@ -236,13 +310,14 @@ export async function adjustMedicationBox(
     }
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, ?, ?, ?, ?)`,
+       (box_id, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, ?, ?, ?, ?, (SELECT lot FROM medication_boxes WHERE id=?))`,
       boxId,
       type,
       quantityAfter - current.remaining_quantity,
       quantityAfter,
       explanation.trim(),
+      boxId,
     );
   });
 }
@@ -260,7 +335,7 @@ export async function discardExpiredMedicationBox(
       expiration_date: string;
       remaining_quantity: number;
     }>(
-      'SELECT expiration_date, remaining_quantity FROM medication_boxes WHERE id = ?',
+      'SELECT expiration_date, remaining_quantity FROM medication_boxes WHERE id = ? AND archived = 0',
       boxId,
     );
     if (box === null) throw new Error('Boîte introuvable.');
@@ -277,7 +352,7 @@ export async function discardExpiredMedicationBox(
     }
     const result = await transaction.runAsync(
       `UPDATE medication_boxes SET remaining_quantity = 0, updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND remaining_quantity = ?`,
+       WHERE id = ? AND archived = 0 AND remaining_quantity = ?`,
       boxId,
       box.remaining_quantity,
     );
@@ -286,11 +361,12 @@ export async function discardExpiredMedicationBox(
     }
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, 'MANUAL_ADJUSTMENT', ?, 0, ?)`,
+       (box_id, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, 'MANUAL_ADJUSTMENT', ?, 0, ?, (SELECT lot FROM medication_boxes WHERE id=?))`,
       boxId,
       -box.remaining_quantity,
       'Déstockage de la quantité restante pour péremption',
+      boxId,
     );
   });
 }
@@ -328,6 +404,7 @@ function hydrateBox(row: BoxRow): MedicationBox {
     id: row.id,
     specialtyCis: row.specialty_cis,
     productSource: row.product_source,
+    productType: row.product_type,
     specialtyName: row.specialty_name,
     pharmaceuticalForm: row.pharmaceutical_form,
     presentationCip13: row.presentation_cip13,
@@ -355,5 +432,22 @@ function isBoxOrigin(value: string): value is MedicationBoxOrigin {
 }
 
 const BOX_SELECT = `SELECT id, specialty_cis, specialty_name, pharmaceutical_form,
-  product_source, presentation_cip13, presentation_label, lot, expiration_date,
-  initial_quantity, remaining_quantity, source, scan_raw FROM medication_boxes`;
+  product_type, product_source, presentation_cip13, presentation_label, lot, expiration_date,
+  initial_quantity, remaining_quantity, source, scan_raw, archived FROM medication_boxes`;
+
+/** Toutes les dates déjà saisies, y compris pour les boîtes épuisées ou archivées. */
+export async function listLotExpirations(
+  database: SQLiteDatabase,
+  cip13: string,
+  lot: string,
+) {
+  if (!lot.trim()) return [];
+  const rows = await database.getAllAsync<{ expiration_date: string }>(
+    `SELECT DISTINCT expiration_date FROM medication_boxes
+  WHERE product_source='BDPM' AND presentation_cip13=? AND trim(lot)=?
+  ORDER BY expiration_date`,
+    cip13,
+    lot.trim(),
+  );
+  return rows.map((row) => row.expiration_date);
+}

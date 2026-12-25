@@ -6,7 +6,11 @@ import { StyleSheet, Text } from 'react-native';
 import { UpdateNoticeCard } from '@/components/updates/update-notice-card';
 import { useUpdateNoticeState } from '@/components/updates/update-notice-provider';
 import { CONTACT_EMAIL, type FeedbackType } from '@/domain/contact/feedback';
-import { todayIso } from '@/domain/inventory/inventory';
+import { usePrescriptionToday } from '@/components/prescriptions/use-prescription-today';
+import {
+  partitionPrescriptions,
+  activePrescriptionCountLabel,
+} from '@/domain/prescriptions/prescription';
 import { INTAKE_SLOTS } from '@/domain/treatments/treatment';
 import { openFeedbackMail } from '@/infrastructure/contact/feedback-mail';
 import { listPreparationHistory } from '@/infrastructure/preparations/preparation-repository';
@@ -89,6 +93,7 @@ const APPLICATION: readonly MenuEntry[] = [
 
 export default function MoreScreen() {
   const database = useSQLiteContext();
+  const today = usePrescriptionToday();
   const update = useUpdateNoticeState();
   const [counts, setCounts] = useState<Record<string, string>>({});
 
@@ -96,19 +101,17 @@ export default function MoreScreen() {
     useCallback(() => {
       let active = true;
       void Promise.all([
-        listPrescriptions(database, todayIso()),
+        listPrescriptions(database, today),
         listPreparationHistory(database),
       ])
         .then(([prescriptions, preparations]) => {
           if (!active) return;
-          const activePrescriptions = prescriptions.filter(
-            (prescription) => prescription.status === 'ACTIVE',
-          ).length;
+          const { active: current } = partitionPrescriptions(
+            prescriptions,
+            today,
+          );
           setCounts({
-            prescriptions:
-              activePrescriptions > 0
-                ? `${activePrescriptions} active${activePrescriptions > 1 ? 's' : ''}`
-                : '',
+            prescriptions: activePrescriptionCountLabel(current.length),
             preparations:
               preparations.length > 0
                 ? `${preparations.length} validée${preparations.length > 1 ? 's' : ''}`
@@ -125,7 +128,7 @@ export default function MoreScreen() {
       return () => {
         active = false;
       };
-    }, [database]),
+    }, [database, today]),
   );
 
   return (

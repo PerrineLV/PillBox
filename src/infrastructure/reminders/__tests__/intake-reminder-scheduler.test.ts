@@ -5,10 +5,12 @@ import { reconcileIntakePostponements } from '@/infrastructure/intakes/intake-po
 import { listPendingIntakeCounts } from '@/infrastructure/intakes/intake-repository';
 import { listTreatments } from '@/infrastructure/treatments/treatment-repository';
 import {
+  refreshAfterIntakeChange,
   synchronizeIntakeReminders,
   synchronizeTreatmentIntakeReminders,
 } from '../intake-reminder-scheduler';
 import {
+  getGlobalIntakeReminderSettings,
   isIntakeRemindersEnabled,
   listScheduledReminderManifest,
   replaceScheduledReminderManifest,
@@ -138,6 +140,9 @@ describe('synchronisation complète des rappels de prise', () => {
   it('reprogramme entièrement lorsque les rappels sont actifs et autorisés', async () => {
     mocked.treatments.mockResolvedValue([treatment(1)]);
 
+    mocked.pending.mockResolvedValue([
+      { date: '2026-03-02', slot: 'morning', pending: 1 },
+    ]);
     const count = await synchronizeIntakeReminders(database, NOW);
 
     expect(mocked.cancel).toHaveBeenCalledTimes(1);
@@ -165,12 +170,7 @@ describe('synchronisation complète des rappels de prise', () => {
       [{ date: '2026-03-02', slot: 'morning' }],
       3,
     );
-    // Un créneau sans prise en attente ne propose aucun bouton d’action.
-    expect(mocked.schedule).toHaveBeenCalledWith(
-      new Date(2026, 2, 3, 8, 0),
-      [{ date: '2026-03-03', slot: 'morning' }],
-      0,
-    );
+    expect(mocked.schedule).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -258,3 +258,83 @@ it.each(['archived', 'ended'])(
     );
   },
 );
+
+describe('rappels après validation et annulation', () => {
+  const group = { date: '2026-03-02', slot: 'morning' } as const;
+  const morning = new Date(2026, 2, 2, 8);
+  const old = {
+    notificationId: 'ancien',
+    scheduledAt: morning.toISOString(),
+    treatmentIds: [1, 2],
+  };
+  const other = [
+    {
+      ...old,
+      notificationId: 'midi',
+      scheduledAt: new Date(2026, 2, 2, 12).toISOString(),
+    },
+    {
+      ...old,
+      notificationId: 'demain',
+      scheduledAt: new Date(2026, 2, 3, 8).toISOString(),
+    },
+  ];
+
+  beforeEach(() => {
+    mocked.treatments.mockResolvedValue([treatment(1), treatment(2)]);
+    mocked.manifest.mockResolvedValue([old, ...other]);
+  });
+
+  it('retire uniquement le rappel entièrement validé et ne le recrée pas au redémarrage', async () => {
+    mocked.pending.mockResolvedValue([
+      { ...group, date: '2026-03-03', pending: 2 },
+    ]);
+    await refreshAfterIntakeChange(database, [group], NOW);
+    expect(mocked.cancelSome).toHaveBeenCalledWith(['ancien']);
+    expect(mocked.replaceManifest).toHaveBeenCalledWith(database, other);
+    expect(mocked.schedule).not.toHaveBeenCalled();
+    await synchronizeIntakeReminders(database, NOW);
+    expect(mocked.schedule).toHaveBeenCalledTimes(1);
+    expect(mocked.schedule.mock.calls[0][0]).toEqual(new Date(2026, 2, 3, 8));
+  });
+
+  it('remplace le rappel partiel une seule fois même si le groupe est répété', async () => {
+    mocked.pending.mockResolvedValue([{ ...group, pending: 1 }]);
+    await refreshAfterIntakeChange(database, [group, group], NOW);
+    expect(mocked.cancelSome).toHaveBeenCalledWith(['ancien']);
+    expect(mocked.schedule).toHaveBeenCalledTimes(1);
+    expect(mocked.schedule).toHaveBeenCalledWith(morning, [group], 1);
+    expect(mocked.replaceManifest).toHaveBeenCalledWith(database, [
+      ...other,
+      { ...old, notificationId: 'notification-id' },
+    ]);
+  });
+
+  it('reprogramme après annulation avant échéance uniquement', async () => {
+    mocked.manifest.mockResolvedValue(other);
+    mocked.pending.mockResolvedValue([{ ...group, pending: 2 }]);
+    await refreshAfterIntakeChange(database, [group], NOW);
+    await refreshAfterIntakeChange(database, [group], new Date(2026, 2, 2, 9));
+    expect(mocked.schedule).toHaveBeenCalledTimes(1);
+    expect(mocked.schedule).toHaveBeenCalledWith(morning, [group], 2);
+  });
+
+  it('conserve le créneau encore en attente à une heure commune', async () => {
+    const item = treatment(1);
+    item.phases[0].dosage = [
+      { slot: 'morning', quantityHalfUnits: 2 },
+      { slot: 'noon', quantityHalfUnits: 2 },
+    ];
+    mocked.treatments.mockResolvedValue([item]);
+    jest.mocked(getGlobalIntakeReminderSettings).mockResolvedValueOnce({
+      morning: { hour: 8, minute: 0 },
+      noon: { hour: 8, minute: 0 },
+      evening: { hour: 19, minute: 0 },
+      bedtime: { hour: 22, minute: 0 },
+    });
+    const noon = { ...group, slot: 'noon' } as const;
+    mocked.pending.mockResolvedValue([{ ...noon, pending: 1 }]);
+    await refreshAfterIntakeChange(database, [group], NOW);
+    expect(mocked.schedule).toHaveBeenCalledWith(morning, [noon], 1);
+  });
+});

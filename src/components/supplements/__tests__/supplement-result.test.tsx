@@ -10,6 +10,7 @@ it('permet d’examiner les métadonnées manquantes avant de choisir la bonne r
     renderer = create(
       <SupplementResult
         first
+        barcode="96385074"
         result={{
           externalId: '42',
           name: 'Magnésium',
@@ -36,6 +37,7 @@ it('permet d’examiner les métadonnées manquantes avant de choisir la bonne r
     pathname: '/treatments/new',
     params: {
       source: 'COMPL_ALIM',
+      barcode: '96385074',
       externalId: '42',
       name: 'Magnésium',
       form: 'Gélule',

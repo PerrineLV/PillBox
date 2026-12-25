@@ -42,7 +42,8 @@ jest.mock('@/infrastructure/inventory/inventory-repository', () => ({
   adjustMedicationBox: jest.fn(async () => undefined),
 }));
 
-const stockBox: MedicationBox = {
+const stockBox: MedicationBox & { archived: boolean } = {
+  archived: false,
   id: 1,
   specialtyName: 'Test',
   specialtyCis: '60000001',
@@ -248,4 +249,20 @@ it('affiche l’erreur et recharge le restant pour permettre une nouvelle confir
     1,
     2.5,
   );
+});
+
+it('conserve la fiche et les mouvements en lecture seule après archivage', async () => {
+  jest
+    .mocked(getMedicationBox)
+    .mockResolvedValue({ ...stockBox, archived: true });
+  await act(async () => renderer.unmount());
+  await act(async () => {
+    renderer = create(<BoxDetailScreen />);
+  });
+  const text = JSON.stringify(renderer.toJSON());
+  expect(text).toContain('Boîte archivée');
+  expect(text).toContain('Mouvements');
+  expect(text).toContain('12.5');
+  expect(text).not.toContain('Enregistrer l’ajustement');
+  expect(text).not.toContain('Supprimer cette boîte');
 });

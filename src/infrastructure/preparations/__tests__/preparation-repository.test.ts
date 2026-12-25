@@ -1,3 +1,17 @@
+import { createHash } from 'node:crypto';
+import {
+  createBackup,
+  parseAndValidateBackup,
+  restoreBackup,
+} from '@/infrastructure/backup/backup-repository';
+import { listTimelineEvents } from '@/infrastructure/history/timeline-repository';
+import { readRemovalPlan, removePreparedUnits } from '../removal-repository';
+import {
+  listIntakeRecordsForGroups,
+  markPendingIntakesTakenForGroups,
+  updateIntakeStatus,
+  takeOutsidePillboxIntake,
+} from '@/infrastructure/intakes/intake-repository';
 import Database from 'better-sqlite3';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
@@ -1552,4 +1566,184 @@ describe('ticket 108 — prises déjà renseignées et doublons', () => {
     expect(countOf(raw, 'preparations')).toBe(1);
     raw.close();
   });
+});
+
+async function seededRemoval() {
+  const { database, raw } = await createDatabase();
+  const id = seedPreparation(raw);
+  const cis = '60000001';
+  insertBox(raw, { specialtyCis: cis, lot: 'B' });
+  raw.exec(`
+ UPDATE medication_boxes SET expiration_date='2099-12-31';
+ DELETE FROM preparation_progress;
+ INSERT INTO preparation_progress(preparation_id,specialty_cis,box_id,quantity_half_units,verification) VALUES
+ (1,'60000001',2,3,'MANUAL'),(1,'60000001',1,4,'MANUAL');
+ INSERT INTO treatments(id,specialty_cis,specialty_name,included_in_pillbox) VALUES(1,'60000001','A',1);
+ INSERT INTO treatment_phases(id,treatment_id,position,start_date,frequency_type) VALUES(1,1,0,'2026-08-10','daily');
+ INSERT INTO treatment_phase_dosages(phase_id,slot,quantity_half_units) VALUES(1,'morning',2);
+ INSERT INTO preparation_items(preparation_id,source_treatment_id,specialty_cis,specialty_name,intake_date,slot,quantity_half_units) VALUES
+ (1,1,'60000001','A','2026-08-10','morning',2),
+ (1,1,'60000001','A','2026-08-11','morning',2),
+ (1,1,'60000001','A','2026-08-12','morning',3);
+`);
+  await completePreparation(database, id, '2026-08-10');
+  raw.exec(`INSERT INTO intake_records(intake_key,source_treatment_id,specialty_cis,specialty_name,intake_date,slot,quantity_half_units,status)
+ SELECT intake_date,1,specialty_cis,specialty_name,intake_date,slot,quantity_half_units,CASE WHEN id=1 THEN 'TAKEN' ELSE 'UNSET' END FROM preparation_items`);
+  const plan = await readRemovalPlan(database, id, cis);
+  const choice = {
+    ids: [2],
+    returns: { 1: 1, 2: 1 },
+    confirmedStorage: true,
+    continuation: 'continue' as const,
+  };
+  return { raw, database, plan, choice };
+}
+
+describe('retrait physique après validation', () => {
+  it('rejoue les contributions dans l’ordre réel, exclut la prise passée et protège la validation hors pilulier', async () => {
+    const { raw, database, plan, choice } = await seededRemoval();
+    try {
+      expect(plan.cases.map((item) => item.id)).toEqual([2, 3]);
+      expect(plan.cases[0].origins).toEqual({ 1: 1, 2: 1 });
+      await expect(
+        removePreparedUnits(database, plan, { ...choice, returns: { 1: 2 } }),
+      ).rejects.toThrow();
+      await expect(
+        removePreparedUnits(database, plan, {
+          ...choice,
+          confirmedStorage: false,
+        }),
+      ).rejects.toThrow();
+      await removePreparedUnits(database, plan, choice);
+      await expect(
+        removePreparedUnits(database, plan, choice),
+      ).rejects.toThrow();
+      expect(
+        raw
+          .prepare(
+            "SELECT lot,quantity_delta,quantity_after FROM stock_movements WHERE type='CORRECTION' ORDER BY box_id",
+          )
+          .all(),
+      ).toEqual([
+        { lot: 'LOT-1', quantity_delta: 0.5, quantity_after: 8.5 },
+        { lot: 'B', quantity_delta: 0.5, quantity_after: 9 },
+      ]);
+      const date = '2026-08-11';
+      expect(
+        await listIntakeRecordsForGroups(database, date, ['morning']),
+      ).toMatchObject([{ removedFromPillbox: true, status: 'UNSET' }]);
+      expect(
+        await markPendingIntakesTakenForGroups(database, [
+          { date, slot: 'morning' },
+        ]),
+      ).toBe(0);
+      await expect(
+        updateIntakeStatus(database, date, 'TAKEN'),
+      ).rejects.toThrow();
+      await takeOutsidePillboxIntake(database, date, 1, date);
+      expect(
+        await listTimelineEvents(database, { treatmentId: 1, startDate: null }),
+      ).toContainEqual(
+        expect.objectContaining({ movementType: 'OUTSIDE_PILLBOX_INTAKE' }),
+      );
+      expect(
+        raw
+          .prepare('SELECT status FROM intake_records ORDER BY intake_date')
+          .all(),
+      ).toEqual([
+        { status: 'TAKEN' },
+        { status: 'TAKEN' },
+        { status: 'UNSET' },
+      ]);
+    } finally {
+      raw.close();
+    }
+  });
+  it('élimine sans mouvement et archive seulement sur demande', async () => {
+    const { raw, database, plan, choice } = await seededRemoval();
+    try {
+      await removePreparedUnits(database, plan, {
+        ...choice,
+        returns: {},
+        continuation: 'archive',
+      });
+      expect(countOf(raw, 'stock_movements')).toBe(2);
+      expect(countOf(raw, 'treatment_lifecycle_events')).toBe(1);
+      expect(countOf(raw, 'treatment_phases')).toBe(1);
+      expect(
+        await listIntakeRecordsForGroups(database, '2026-08-12', ['morning']),
+      ).toEqual([]);
+      expect(
+        (await listPreparationHistory(database))[0].medications[0]
+          .removedHalfUnits,
+      ).toBe(2);
+    } finally {
+      raw.close();
+    }
+  });
+  it('annule le retrait et l’archivage en cas d’échec puis refuse une prise intervenue depuis l’aperçu', async () => {
+    const { raw, database, plan, choice } = await seededRemoval();
+    try {
+      raw.exec(
+        "CREATE TRIGGER refuse_second BEFORE INSERT ON stock_movements WHEN NEW.box_id=2 BEGIN SELECT RAISE(ABORT,'échec injecté'); END",
+      );
+      await expect(
+        removePreparedUnits(database, plan, {
+          ...choice,
+          continuation: 'archive',
+        }),
+      ).rejects.toThrow('échec injecté');
+      expect(countOf(raw, 'stock_movements')).toBe(2);
+      expect(countOf(raw, 'treatment_lifecycle_events')).toBe(0);
+      expect(await readRemovalPlan(database, 1, plan.cis)).toEqual(plan);
+      raw.exec("UPDATE intake_records SET status='TAKEN'");
+      await expect(
+        removePreparedUnits(database, plan, choice),
+      ).rejects.toThrow();
+    } finally {
+      raw.close();
+    }
+  });
+  it('interdit un retour vers une boîte archivée ou périmée et exclut une case en attente', async () => {
+    const { raw, database, plan, choice } = await seededRemoval();
+    try {
+      raw.exec(
+        "UPDATE medication_boxes SET archived=1 WHERE id=1; UPDATE medication_boxes SET expiration_date='2000-01-01' WHERE id=2; UPDATE preparation_items SET completion_status='PENDING_COMPLEMENT' WHERE id=3",
+      );
+      const current = await readRemovalPlan(database, 1, plan.cis);
+      expect(current.cases).toHaveLength(1);
+      expect(current.boxes.every((box) => !box.traceable)).toBe(true);
+      await expect(
+        removePreparedUnits(database, current, choice),
+      ).rejects.toThrow();
+    } finally {
+      raw.close();
+    }
+  });
+});
+
+it('restaure les retraits, l’ordre des boîtes et les retours sans les rejouer', async () => {
+  const { raw, database, plan, choice } = await seededRemoval();
+  const digest = async (text: string) =>
+    createHash('sha256').update(text).digest('hex');
+  try {
+    await removePreparedUnits(database, plan, {
+      ...choice,
+      continuation: 'archive',
+    });
+    const previous = await readRemovalPlan(database, 1, plan.cis);
+    const backup = await createBackup(
+      database,
+      '2026-08-12T12:00:00.000Z',
+      digest,
+    );
+    const parsed = await parseAndValidateBackup(JSON.stringify(backup), digest);
+    await restoreBackup(database, parsed.backup, async () => {});
+    expect(await readRemovalPlan(database, 1, plan.cis)).toEqual(previous);
+    expect(countOf(raw, 'stock_movements')).toBe(4);
+    expect(countOf(raw, 'treatment_lifecycle_events')).toBe(1);
+    await expect(removePreparedUnits(database, plan, choice)).rejects.toThrow();
+  } finally {
+    raw.close();
+  }
 });

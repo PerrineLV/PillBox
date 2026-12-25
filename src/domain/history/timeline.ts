@@ -45,7 +45,11 @@ export type TimelineEvent =
     })
   | (TimelineEventBase & {
       type: 'STOCK_MOVEMENT';
-      movementType: 'BOX_ADDED' | 'MANUAL_ADJUSTMENT' | 'CORRECTION';
+      movementType:
+        | 'BOX_ADDED'
+        | 'MANUAL_ADJUSTMENT'
+        | 'CORRECTION'
+        | 'OUTSIDE_PILLBOX_INTAKE';
       quantityDelta: number;
       explanation: string;
       /**
@@ -121,7 +125,8 @@ export type TimelinePreparationSource = Readonly<{
 export type TimelineStockMovementSource = Readonly<{
   treatmentId: number;
   id: number;
-  type: 'BOX_ADDED' | 'MANUAL_ADJUSTMENT' | 'CORRECTION';
+  type:
+    'BOX_ADDED' | 'MANUAL_ADJUSTMENT' | 'CORRECTION' | 'OUTSIDE_PILLBOX_INTAKE';
   quantityDelta: number;
   explanation: string;
   createdAt: string;

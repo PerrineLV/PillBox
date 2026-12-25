@@ -34,6 +34,7 @@ import {
   updateIntakeStatus,
   type IntakePostponement,
 } from '@/infrastructure/intakes/intake-repository';
+import { refreshAfterIntakeChange } from '@/infrastructure/reminders/intake-reminder-scheduler';
 import { getGlobalIntakeReminderSettings } from '@/infrastructure/reminders/intake-reminder-repository';
 import { listTreatments } from '@/infrastructure/treatments/treatment-repository';
 import {
@@ -152,7 +153,10 @@ export default function PlannedIntakeScreen() {
   }, [load]);
 
   function isOutsidePillbox(record: IntakeRecord): boolean {
-    return outsidePillboxTreatmentIds.has(record.treatmentId);
+    return (
+      record.removedFromPillbox ||
+      outsidePillboxTreatmentIds.has(record.treatmentId)
+    );
   }
 
   async function toggle(record: IntakeRecord): Promise<void> {
@@ -168,6 +172,7 @@ export default function PlannedIntakeScreen() {
         record.key,
         record.status === 'TAKEN' ? 'UNSET' : 'TAKEN',
       );
+      await refreshAfterIntakeChange(database, [record]);
       await load();
     } catch (reason: unknown) {
       setError(
@@ -183,6 +188,7 @@ export default function PlannedIntakeScreen() {
     setError(null);
     try {
       await updateIntakeStatus(database, record.key, 'SKIPPED');
+      await refreshAfterIntakeChange(database, [record]);
       await load();
     } catch (reason: unknown) {
       setError(
@@ -206,6 +212,7 @@ export default function PlannedIntakeScreen() {
         group.date,
         group.slot,
       );
+      await refreshAfterIntakeChange(database, [group]);
       await load();
       if (validated === 0)
         setError('Aucun médicament n’était encore en attente pour ce créneau.');
@@ -324,7 +331,8 @@ export default function PlannedIntakeScreen() {
           (record) => record.date === group.date && record.slot === group.slot,
         );
         if (items.length === 0) return null;
-        const report = postponements[groupKey(group)];
+        const savedReport = postponements[groupKey(group)];
+        const report = savedReport?.notificationId ? savedReport : null;
         const pending = pendingIntakesOfGroup(items, group).length;
         const canValidate =
           canValidateWholeGroup(items, group) && !items.some(isOutsidePillbox);
@@ -468,7 +476,11 @@ function IntakeLine({
     `${formatHalfUnits(record.quantityHalfUnits)} unité(s)`,
     record.pharmaceuticalForm,
     record.status === 'SKIPPED' ? 'Ignorée' : null,
-    needsBoxChoice ? 'Boîte à désigner' : null,
+    record.removedFromPillbox
+      ? 'Hors pilulier'
+      : needsBoxChoice
+        ? 'Boîte à désigner'
+        : null,
   ]
     .filter((part): part is string => part !== null)
     .join(' · ');

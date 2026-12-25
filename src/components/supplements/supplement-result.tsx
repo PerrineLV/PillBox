@@ -8,10 +8,12 @@ import { DenseRow, PillButton, spacing, typography } from '@/ui';
 export function SupplementResult({
   result,
   returnTo,
+  barcode,
   first,
 }: Readonly<{
   result: SupplementSearchResult;
   returnTo?: string;
+  barcode?: string;
   first: boolean;
 }>) {
   const [expanded, setExpanded] = useState(false);
@@ -75,6 +77,7 @@ export function SupplementResult({
                   externalId: result.externalId,
                   name: result.name,
                   form: result.form ?? '',
+                  ...(barcode ? { barcode } : {}),
                   ...(returnTo ? { returnTo } : {}),
                 },
               })

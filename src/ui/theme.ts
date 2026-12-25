@@ -227,10 +227,11 @@ export const typography = {
     fontVariant: ['tabular-nums'],
     fontWeight: '800',
   } satisfies TextStyle,
+  // Laisser la police système déterminer la hauteur de chaque ligne,
+  // notamment avec le grossissement du texte sur Android.
   buttonLabel: {
     fontSize: 16,
     fontWeight: '700',
-    lineHeight: 16,
   } satisfies TextStyle,
 } as const;
 

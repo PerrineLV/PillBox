@@ -38,7 +38,10 @@ import {
 import type { WeeklyGrid } from '@/domain/home/weekly-grid';
 import { intakesOnLocalDay } from '@/domain/intakes/as-needed-availability';
 import { snapshotGeneratedIntake } from '@/domain/intakes/intake-tracking';
-import type { IntakeRecord } from '@/domain/intakes/intake-tracking';
+import type {
+  IntakeGroupKey,
+  IntakeRecord,
+} from '@/domain/intakes/intake-tracking';
 import { todayIso } from '@/domain/inventory/inventory';
 import {
   localCivilDate,
@@ -62,6 +65,7 @@ import {
   materializeIntakeSnapshots,
   updateIntakeStatus,
 } from '@/infrastructure/intakes/intake-repository';
+import { refreshAfterIntakeChange } from '@/infrastructure/reminders/intake-reminder-scheduler';
 import { listMedicationBoxes } from '@/infrastructure/inventory/inventory-repository';
 import {
   getLatestDraftPreparation,
@@ -277,7 +281,8 @@ export default function HomeScreen() {
   async function toggleIntake(record: IntakeRecord): Promise<void> {
     if (
       record.status !== 'TAKEN' &&
-      data?.outsidePillboxTreatmentIds.has(record.treatmentId)
+      (record.removedFromPillbox ||
+        data?.outsidePillboxTreatmentIds.has(record.treatmentId))
     ) {
       setBoxChoiceRecord(record);
       return;
@@ -287,6 +292,7 @@ export default function HomeScreen() {
     const taken = record.status === 'TAKEN';
     try {
       await updateIntakeStatus(database, record.key, taken ? 'UNSET' : 'TAKEN');
+      await refreshAfterIntakeChange(database, [record]);
       await refresh();
       // Sans « Annuler » : la case est elle-même son propre retour en arrière,
       // et elle reste sous les yeux au moment où le toast s'affiche.
@@ -320,13 +326,17 @@ export default function HomeScreen() {
     setError(null);
     try {
       await markPendingIntakesTaken(database, date, entry.slot);
+      await refreshAfterIntakeChange(database, [{ date, slot: entry.slot }]);
       await refresh();
       showToast(
         pendingKeys.length === 1
           ? 'Prise validée.'
           : `${pendingKeys.length} prises validées.`,
         'success',
-        { label: 'Annuler', onPress: () => void undoSlot(pendingKeys) },
+        {
+          label: 'Annuler',
+          onPress: () => void undoSlot(pendingKeys, { date, slot: entry.slot }),
+        },
       );
     } catch (reason: unknown) {
       setError(
@@ -337,10 +347,14 @@ export default function HomeScreen() {
     }
   }
 
-  async function undoSlot(keys: readonly string[]): Promise<void> {
+  async function undoSlot(
+    keys: readonly string[],
+    group: IntakeGroupKey,
+  ): Promise<void> {
     setBusy(true);
     try {
       for (const key of keys) await updateIntakeStatus(database, key, 'UNSET');
+      await refreshAfterIntakeChange(database, [group]);
       await refresh();
     } catch (reason: unknown) {
       setError(

@@ -17,7 +17,7 @@ export type Digest = (contents: string) => Promise<string>;
 
 type TableDefinition = Readonly<{ name: string; columns: readonly string[] }>;
 
-const TABLES = [
+const SCHEMA_31_TABLES = [
   {
     name: 'treatments',
     columns: [
@@ -70,6 +70,7 @@ const TABLES = [
       'expiration_date',
       'initial_quantity',
       'remaining_quantity',
+      'archived',
       'source',
       'scan_raw',
       'created_at',
@@ -287,8 +288,82 @@ const COLUMNS_ADDED_IN_16: Readonly<Record<string, string>> = {
   preparation_box_usages: 'verification',
 };
 
+// Les exports précédents omettaient la provenance et le type des produits.
+const SCHEMA_32_TABLES: readonly TableDefinition[] = SCHEMA_31_TABLES.map(
+  (table) => {
+    if (table.name === 'stock_movements')
+      return { ...table, columns: [...table.columns, 'lot', 'intake_key'] };
+    if (table.name === 'treatments')
+      return {
+        ...table,
+        columns: [
+          ...table.columns,
+          'product_source',
+          'product_type',
+          'external_id',
+          'barcode',
+          'product_notes',
+          'dosage_kind',
+          'as_needed_max_quantity_half_units',
+          'as_needed_min_interval_hours',
+        ],
+      };
+    if (table.name === 'medication_boxes')
+      return {
+        ...table,
+        columns: [...table.columns, 'product_source', 'product_type'],
+      };
+    return table;
+  },
+);
+
+const TABLES: readonly TableDefinition[] = [
+  ...SCHEMA_32_TABLES.map((table) => {
+    if (table.name === 'preparation_progress')
+      return {
+        ...table,
+        columns: [
+          ...table.columns,
+          'quantity_half_units',
+          'matched_cis',
+          'matched_specialty_name',
+        ],
+      };
+    if (table.name === 'preparation_items')
+      return {
+        ...table,
+        columns: [...table.columns, 'completion_status', 'removed_at'],
+      };
+    if (table.name === 'preparation_box_usages')
+      return {
+        ...table,
+        columns: [
+          ...table.columns,
+          'matched_cis',
+          'matched_specialty_name',
+          'returned_half_units',
+        ],
+      };
+    return table;
+  }),
+  {
+    name: 'treatment_lifecycle_events',
+    columns: ['id', 'treatment_id', 'event_type', 'occurred_at'],
+  },
+];
+
+const SCHEMA_30_TABLES: readonly TableDefinition[] = SCHEMA_31_TABLES.map(
+  (table) =>
+    table.name === 'medication_boxes'
+      ? {
+          ...table,
+          columns: table.columns.filter((column) => column !== 'archived'),
+        }
+      : table,
+);
+
 // Les exports antérieurs au ticket 118 ne contenaient pas les ordonnances.
-const LEGACY_TABLES = TABLES.filter(
+const LEGACY_TABLES = SCHEMA_30_TABLES.filter(
   (table) =>
     table.name !== 'prescriptions' && table.name !== 'prescription_items',
 );
@@ -333,7 +408,10 @@ function tableDefinitions(schemaVersion: number): readonly TableDefinition[] {
   if (schemaVersion === 13) return SCHEMA_13_TABLES;
   if (schemaVersion === 14) return SCHEMA_14_TABLES;
   if (schemaVersion === 15) return SCHEMA_15_TABLES;
-  return schemaVersion < 30 ? LEGACY_TABLES : TABLES;
+  if (schemaVersion < 30) return LEGACY_TABLES;
+  if (schemaVersion === 32) return SCHEMA_32_TABLES;
+  if (schemaVersion === 31) return SCHEMA_31_TABLES;
+  return schemaVersion === 30 ? SCHEMA_30_TABLES : TABLES;
 }
 
 export async function createBackup(
@@ -345,7 +423,7 @@ export async function createBackup(
   const tables: Record<string, readonly BackupRow[]> = {};
   for (const table of TABLES) {
     tables[table.name] = await database.getAllAsync<BackupRow>(
-      `SELECT ${table.columns.join(', ')} FROM ${table.name}`,
+      `SELECT ${table.columns.join(', ')} FROM ${table.name}${table.name === 'preparation_progress' ? ' ORDER BY rowid' : ''}`,
     );
   }
   const contents: BackupContents = {
@@ -461,6 +539,21 @@ export async function restoreBackup(
           ...table.columns.map((column) => row[column]),
         );
       }
+    }
+    if (backup.metadata.schemaVersion < 32) {
+      // La clé Compl’Alim identifie explicitement un complément. Une clé
+      // manuelle seule ne permet pas de retrouver son type.
+      for (const table of ['treatments', 'medication_boxes']) {
+        await transaction.runAsync(
+          `UPDATE ${table} SET product_source='COMPL_ALIM', product_type='SUPPLEMENT' WHERE specialty_cis GLOB 'COMPL_ALIM:*'`,
+        );
+        await transaction.runAsync(
+          `UPDATE ${table} SET product_source='MANUAL' WHERE specialty_cis GLOB 'MANUAL:*'`,
+        );
+      }
+      await transaction.runAsync(
+        'UPDATE stock_movements SET lot=(SELECT lot FROM medication_boxes WHERE id=stock_movements.box_id)',
+      );
     }
     if (backup.metadata.schemaVersion === 9) {
       await transaction.runAsync(

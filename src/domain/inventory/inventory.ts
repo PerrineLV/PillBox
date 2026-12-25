@@ -1,4 +1,7 @@
-import { productSourceFromKey } from '@/domain/treatments/treatment';
+import {
+  productSourceFromKey,
+  type ProductType,
+} from '@/domain/treatments/treatment';
 
 export const STOCK_MOVEMENT_TYPES = [
   'BOX_ADDED',
@@ -22,6 +25,7 @@ export type MedicationBox = {
   id: number;
   /** Clé interne : CIS uniquement pour une boîte BDPM. */
   specialtyCis: string;
+  productType?: ProductType | null;
   productSource?: 'BDPM' | 'COMPL_ALIM' | 'MANUAL';
   specialtyName: string;
   pharmaceuticalForm: string | null;
@@ -83,6 +87,15 @@ export function parseGs1Expiration(value: string): string | null {
   return `${year}-${String(month).padStart(2, '0')}-${String(expirationDay).padStart(2, '0')}`;
 }
 
+export function allowsMissingLot(
+  source: MedicationBox['productSource'],
+  type: MedicationBox['productType'],
+) {
+  return (
+    source === 'COMPL_ALIM' || (source === 'MANUAL' && type === 'SUPPLEMENT')
+  );
+}
+
 export function assertValidBoxDraft(draft: MedicationBoxDraft): void {
   const source =
     draft.productSource ?? productSourceFromKey(draft.specialtyCis);
@@ -111,9 +124,7 @@ export function assertValidBoxDraft(draft: MedicationBoxDraft): void {
       'Une boîte saisie manuellement ne peut pas revendiquer un scan DataMatrix.',
     );
   }
-  // Sans DataMatrix, le lot est la seule façon de relier plus tard cette boîte
-  // aux préparations : il est donc exigé plutôt que déduit.
-  if ((draft.lot ?? '').trim() === '') {
+  if (!allowsMissingLot(source, draft.productType) && !draft.lot?.trim()) {
     throw new Error(
       'Le lot est requis pour une boîte ajoutée sans DataMatrix.',
     );

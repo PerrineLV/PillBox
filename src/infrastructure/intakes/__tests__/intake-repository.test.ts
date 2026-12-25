@@ -4,6 +4,16 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { SQLiteDatabase } from 'expo-sqlite';
 
+import {
+  refreshAfterIntakeChange,
+  synchronizeIntakeReminders,
+} from '@/infrastructure/reminders/intake-reminder-scheduler';
+import {
+  listScheduledReminderManifest,
+  setIntakeRemindersEnabled,
+  saveGlobalIntakeReminderSettings,
+} from '@/infrastructure/reminders/intake-reminder-repository';
+import { scheduleIntakeReminder } from '@/infrastructure/reminders/local-notifications';
 import { generateIntakes } from '@/domain/treatments/generate-intakes';
 import { INTAKE_SLOTS } from '@/domain/treatments/treatment';
 import { intakeRecordKey } from '@/domain/intakes/intake-tracking';
@@ -827,4 +837,70 @@ it.each([
     ).toBe(expected.length);
   }
   raw.close();
+});
+
+jest.mock('@/infrastructure/reminders/local-notifications', () => ({
+  cancelIntakeReminders: jest.fn(),
+  cancelScheduledNotifications: jest.fn(),
+  getLocalNotificationPermission: jest.fn(async () => 'granted'),
+  scheduleIntakeReminder: jest.fn(),
+}));
+
+it('conserve la validation groupée au redémarrage puis rétablit un seul rappel en cas d’annulation', async () => {
+  const { raw, database } = await setup();
+  const now = new Date(2026, 7, 10, 7);
+  const morning = new Date(2026, 7, 10, 8);
+  const group = { date: snapshot.date, slot: snapshot.slot };
+  let id = 0;
+  jest
+    .mocked(scheduleIntakeReminder)
+    .mockImplementation(async () => String(++id));
+  await setIntakeRemindersEnabled(database, true);
+  await saveGlobalIntakeReminderSettings(database, {
+    morning: { hour: 8, minute: 0 },
+    noon: { hour: 12, minute: 0 },
+    evening: { hour: 19, minute: 0 },
+    bedtime: { hour: 22, minute: 0 },
+  });
+  await synchronizeIntakeReminders(database, now);
+  const before = await listScheduledReminderManifest(database);
+  const others = before.filter(
+    (item) => item.scheduledAt !== morning.toISOString(),
+  );
+  expect(before.length).toBe(others.length + 1);
+  await updateIntakeStatus(database, snapshot.key, 'TAKEN');
+  await refreshAfterIntakeChange(database, [group], now);
+  expect(scheduleIntakeReminder).toHaveBeenLastCalledWith(morning, [group], 2);
+  expect(await markPendingIntakesTakenForGroups(database, [group])).toBe(2);
+  await refreshAfterIntakeChange(database, [group], now);
+  expect(await listScheduledReminderManifest(database)).toEqual(others);
+
+  const reopened = new Database(raw.serialize());
+  raw.close();
+  const restarted = adapter(reopened);
+  try {
+    await synchronizeIntakeReminders(restarted, now);
+    expect(
+      (await listScheduledReminderManifest(restarted)).map(
+        (item) => item.scheduledAt,
+      ),
+    ).toEqual(others.map((item) => item.scheduledAt));
+    await updateIntakeStatus(restarted, snapshot.key, 'UNSET');
+    await Promise.all([
+      refreshAfterIntakeChange(restarted, [group], now),
+      refreshAfterIntakeChange(restarted, [group], now),
+    ]);
+    expect(scheduleIntakeReminder).toHaveBeenLastCalledWith(
+      morning,
+      [group],
+      1,
+    );
+    expect(
+      (await listScheduledReminderManifest(restarted)).map(
+        (item) => item.scheduledAt,
+      ),
+    ).toEqual(before.map((item) => item.scheduledAt));
+  } finally {
+    reopened.close();
+  }
 });

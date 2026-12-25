@@ -5,7 +5,12 @@ import { useSQLiteContext } from 'expo-sqlite';
 import type { SQLiteDatabase } from 'expo-sqlite';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Text, type ScrollViewInstance, View } from 'react-native';
+import {
+  Text,
+  type ScrollViewInstance,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 
 import { GenericMatchConfirmation } from '@/components/medications/generic-match-confirmation';
 import {
@@ -23,6 +28,7 @@ import { StockBoxChoice } from '@/components/preparations/stock-box-choice';
 import { styles } from '@/components/preparations/styles';
 import { UsageSummary } from '@/components/preparations/usage-summary';
 import { WeekChoice } from '@/components/preparations/week-choice';
+import { usePreparationKeepAwake } from '@/components/preparations/use-preparation-keep-awake';
 import { useBarcodeScanner } from '@/components/scanning/use-barcode-scanner';
 import {
   ScanHeader,
@@ -56,6 +62,7 @@ import {
 } from '@/domain/preparations/preparation';
 import type { PrescriptionItem } from '@/domain/prescriptions/prescription';
 import {
+  formatHalfUnits,
   productSourceFromKey,
   type Treatment,
 } from '@/domain/treatments/treatment';
@@ -121,6 +128,8 @@ function NewPreparationScreenContent({
   const referenceDatabase = useMedicationReferenceDatabase();
   const scanner = useBarcodeScanner();
   const insets = useSafeAreaInsets();
+  const { height, fontScale } = useWindowDimensions();
+  const [headerHeight, setHeaderHeight] = useState(0);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const autoStartAttempted = useRef(false);
   const [snapshot, setSnapshot] = useState<PreparationSnapshot | null>(null);
@@ -131,6 +140,7 @@ function NewPreparationScreenContent({
     PrescriptionItem[]
   >([]);
   const [weeks, setWeeks] = useState<KnownPreparation[]>([]);
+  const [resumed, setResumed] = useState(false);
   const [progress, setProgress] = useState<SavedPreparationProgress[]>([]);
   const [contributionToCorrect, setContributionToCorrect] =
     useState<SavedPreparationProgress | null>(null);
@@ -144,6 +154,7 @@ function NewPreparationScreenContent({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [finalized, setFinalized] = useState(false);
+  usePreparationKeepAwake(preparationId !== null && !finalized);
   /**
    * CIS explicitement laissés sans couverture complète pour un traitement à
    * délivrance encadrée (ticket 30b) : transitoire, comme `pending`/`choosing`
@@ -192,6 +203,7 @@ function NewPreparationScreenContent({
         setTreatments(allTreatments);
         setPrescriptionItems(allPrescriptionItems);
         if (saved) {
+          setResumed(saved.progress.length > 0);
           setSnapshot(saved.snapshot);
           setPreparationId(saved.id);
           setProgress([...saved.progress]);
@@ -440,6 +452,8 @@ function NewPreparationScreenContent({
     setError(null);
     try {
       await cancelPreparation(personalDatabase, preparationId);
+      setPreparationId(null);
+      setSnapshot(null);
       setCancelConfirmationVisible(false);
       router.replace('/');
     } catch (reason: unknown) {
@@ -724,6 +738,7 @@ function NewPreparationScreenContent({
             )
           : [...previous, entry];
       });
+      setResumed(false);
       setPending(null);
       requestAnimationFrame(() =>
         scrollRef.current?.scrollTo({ y: 0, animated: true }),
@@ -784,6 +799,9 @@ function NewPreparationScreenContent({
         preparationId,
         referenceDate,
       );
+      setPendingAfterValidation(pendingSpecialtyCis);
+      setFinalized(true);
+      setFinalConfirmationVisible(false);
       // Un rappel dédié par médicament laissé en attente (ticket 30b),
       // distinct du rappel hebdomadaire de préparation et des rappels
       // quotidiens de prise : jamais fondu avec eux.
@@ -796,9 +814,6 @@ function NewPreparationScreenContent({
           referenceDate,
         );
       }
-      setPendingAfterValidation(pendingSpecialtyCis);
-      setFinalized(true);
-      setFinalConfirmationVisible(false);
       setBoxes(await listMedicationBoxes(personalDatabase));
     } catch (reason: unknown) {
       setError(message(reason, 'Validation finale impossible.'));
@@ -879,44 +894,80 @@ function NewPreparationScreenContent({
           (requirement) => requirement.specialtyCis === current.specialtyCis,
         ) + 1;
 
-  return (
-    <AppScreen
-      scrollRef={scrollRef}
-      footer={
-        current && !pending && !choosing ? (
-          <View style={styles.footerActions}>
-            {productSourceFromKey(current.specialtyCis) === 'BDPM' ? (
-              <PillButton
-                height={54}
-                label="Scanner la boîte utilisée"
-                onPress={beginScan}
-                tone="accent"
-              />
-            ) : null}
-            <PillButton
-              height={46}
-              label="Choisir la boîte dans le stock"
-              onPress={beginChoice}
-              tone="outline"
-            />
-            {controlledDispensingActiveCis.has(current.specialtyCis) ? (
-              <PillButton
-                accessibilityHint="Passe au médicament suivant sans couverture complète ; réservé aux traitements à délivrance encadrée"
-                height={44}
-                label="Aucun stock disponible : laisser en attente de complément"
-                onPress={skipCurrentMedication}
-                tone="outline"
-              />
-            ) : null}
-            <Text style={styles.stockNotice}>
-              Le stock ne sera décrémenté qu’à la validation finale.
+  // Laisser de la place aux contrôles sur écran bas ou avec une grande police.
+  const availableHeight = height - insets.top - insets.bottom;
+  const inlineActions = availableHeight / fontScale < 480;
+  const inlineHeader = headerHeight > availableHeight * 0.48;
+  const actions =
+    current && !pending && !choosing ? (
+      <View style={styles.footerActions}>
+        {productSourceFromKey(current.specialtyCis) === 'BDPM' ? (
+          <PillButton
+            height={54}
+            label="Scanner la boîte utilisée"
+            onPress={beginScan}
+            tone="accent"
+          />
+        ) : null}
+        <PillButton
+          height={46}
+          label="Choisir la boîte dans le stock"
+          onPress={beginChoice}
+          tone={
+            productSourceFromKey(current.specialtyCis) === 'BDPM'
+              ? 'outline'
+              : 'accent'
+          }
+        />
+        {controlledDispensingActiveCis.has(current.specialtyCis) ? (
+          <PillButton
+            accessibilityHint="Passe au médicament suivant sans couverture complète ; réservé aux traitements à délivrance encadrée"
+            height={44}
+            label="Aucun stock disponible : laisser en attente de complément"
+            onPress={skipCurrentMedication}
+            tone="outline"
+          />
+        ) : null}
+      </View>
+    ) : undefined;
+  const items =
+    snapshot && current
+      ? snapshot.items.filter(
+          (item) => item.specialtyCis === current.specialtyCis,
+        )
+      : [];
+  const pendingComplementEnabled =
+    current !== null && controlledDispensingActiveCis.has(current.specialtyCis);
+  const header =
+    snapshot && grid ? (
+      <View
+        onLayout={(event) => setHeaderHeight(event.nativeEvent.layout.height)}
+        style={[styles.darkHeader, inlineHeader && styles.inlineHeader]}
+      >
+        {current ? (
+          <>
+            <Text style={styles.darkProgress}>
+              {productSourceFromKey(current.specialtyCis) === 'BDPM'
+                ? 'Médicament '
+                : 'Produit '}
+              {medicationIndex} sur {snapshot.requirements.length} ·{' '}
+              {formatFrenchCivilPeriod(snapshot.startDate, snapshot.endDate)}
             </Text>
-          </View>
-        ) : undefined
-      }
-      header={
-        snapshot && grid ? (
-          <View style={styles.darkHeader}>
+            <Text accessibilityRole="header" style={styles.darkTitle}>
+              {current.specialtyName}
+            </Text>
+            <Text style={styles.quantity}>
+              À déposer : {formatHalfUnits(current.remainingHalfUnits)}
+              {items[0]?.pharmaceuticalForm ? (
+                <Text style={styles.darkProgress}>
+                  {' '}
+                  · {items[0].pharmaceuticalForm}
+                </Text>
+              ) : null}
+            </Text>
+          </>
+        ) : (
+          <>
             <Text accessibilityRole="header" style={styles.darkTitle}>
               Pilulier ·{' '}
               {formatFrenchCivilPeriod(snapshot.startDate, snapshot.endDate)}
@@ -930,37 +981,33 @@ function NewPreparationScreenContent({
                 ? 'produits'
                 : 'médicaments'}
             </Text>
-            <PreparationGrid
-              grid={grid}
-              currentMedication={
-                current
-                  ? {
-                      name: current.specialtyName,
-                      items: snapshot.items.filter(
-                        (item) => item.specialtyCis === current.specialtyCis,
-                      ),
-                      contributions: current.contributions,
-                    }
-                  : undefined
-              }
-            />
-          </View>
-        ) : undefined
-      }
+          </>
+        )}
+        <PreparationGrid
+          grid={grid}
+          currentMedication={
+            current
+              ? {
+                  name: current.specialtyName,
+                  items,
+                  contributions: current.contributions,
+                }
+              : undefined
+          }
+        />
+      </View>
+    ) : undefined;
+  return (
+    <AppScreen
+      scrollRef={scrollRef}
+      footer={inlineActions ? undefined : actions}
+      header={inlineHeader ? undefined : header}
     >
       <Stack.Screen options={{ headerShown: false }} />
+      {inlineHeader ? header : null}
       {snapshot === null ? (
         <Text style={styles.intro}>
-          Préparation sur 7 jours. La progression est sauvegardée après chaque
-          médicament. Aucun stock n’est encore décrémenté.
-        </Text>
-      ) : null}
-      {current && snapshot ? (
-        <Text style={styles.eyebrow}>
-          {productSourceFromKey(current.specialtyCis) === 'BDPM'
-            ? 'Médicament '
-            : 'Produit '}
-          {medicationIndex} sur {snapshot.requirements.length}
+          7 jours · Progression enregistrée après chaque prélèvement.
         </Text>
       ) : null}
       {preparationId === null ? (
@@ -975,43 +1022,27 @@ function NewPreparationScreenContent({
           {error}
         </Message>
       ) : null}
-      {snapshot && progress.length > 0 && current ? (
+      {resumed && current && !pending && !choosing ? (
         <SeverityBadge label="Préparation reprise" level="ok" />
       ) : null}
-      {snapshot?.hasShortages ? (
-        <Banner
-          level="warning"
-          title="Stock total insuffisant signalé lors de la génération"
-        >
-          La validation reste bloquée si la boîte scannée ne couvre pas le
-          besoin, sauf pour un traitement à délivrance encadrée (stupéfiants et
-          assimilés) explicitement laissé en attente de complément.
+      {snapshot?.hasShortages &&
+      !finalized &&
+      !(pendingComplementEnabled && current.missingHalfUnits > 0) ? (
+        <Banner level="warning" title="Stock insuffisant au démarrage">
+          La validation exige toutes les quantités, sauf les compléments
+          explicitement mis en attente.
         </Banner>
       ) : null}
       {snapshot && snapshot.requirements.length === 0 ? (
         <Text>Aucune prise prévue pour cette période.</Text>
       ) : null}
-      {snapshot && snapshot.startDate === todayIso() ? (
+      {snapshot && !finalized && snapshot.startDate === todayIso() ? (
         <Banner level="warning" title="Le pilulier inclut aujourd’hui">
-          Les prises déjà marquées prises ou ignorées avant la génération sont
-          exclues. Les créneaux passés mais non renseignés restent prévus :
-          aucune prise n’est déduite de l’heure. Vérifiez les dates des cases.
+          Les prises déjà validées ou ignorées au démarrage sont exclues.
+          Vérifiez les créneaux passés encore en attente.
         </Banner>
       ) : null}
-      {current ? (
-        <MedicationStep
-          snapshot={snapshot!}
-          current={current}
-          boxes={boxes}
-          theoreticalRenewalDate={
-            theoreticalRenewalDateBySpecialtyCis.get(current.specialtyCis) ??
-            null
-          }
-          pendingComplementEnabled={controlledDispensingActiveCis.has(
-            current.specialtyCis,
-          )}
-        />
-      ) : null}
+      {inlineActions ? actions : null}
       {choosing && current && !pending ? (
         <StockBoxChoice
           boxes={listBoxesForMedication(
@@ -1057,6 +1088,18 @@ function NewPreparationScreenContent({
           onValidate={validateMedication}
         />
       ) : null}
+      {current && snapshot ? (
+        <MedicationStep
+          snapshot={snapshot}
+          current={current}
+          boxes={boxes}
+          theoreticalRenewalDate={
+            theoreticalRenewalDateBySpecialtyCis.get(current.specialtyCis) ??
+            null
+          }
+          pendingComplementEnabled={pendingComplementEnabled}
+        />
+      ) : null}
       {pendingGenericMatch && current ? (
         <GenericMatchConfirmation
           visible
@@ -1069,59 +1112,28 @@ function NewPreparationScreenContent({
         />
       ) : null}
       {snapshot && current === null && !finalized ? (
-        <>
-          <View style={styles.finalPanel}>
-            <View accessibilityElementsHidden style={styles.finalMark}>
-              <Text style={styles.finalMarkText}>✓</Text>
-            </View>
-            <Text accessibilityRole="header" style={styles.finalTitle}>
-              {grid
-                ? `${grid.totalCases} prises déposées`
-                : 'Toutes les prises sont déposées'}
-            </Text>
-            <Text style={styles.finalBody}>
-              {snapshot.requirements.length} médicament
-              {snapshot.requirements.length > 1 ? 's' : ''} vérifié
-              {snapshot.requirements.length > 1 ? 's' : ''},{' '}
-              {new Set(progress.map((item) => item.boxId)).size} lot
-              {new Set(progress.map((item) => item.boxId)).size > 1
-                ? 's'
-                : ''}{' '}
-              utilisé
-              {new Set(progress.map((item) => item.boxId)).size > 1 ? 's' : ''}.
-              Rien n’est encore décompté du stock.
-            </Text>
-          </View>
-          <AppCard>
-            <Text style={typography.cardTitle}>
-              Contrôle final jour par jour
-            </Text>
-            <Text style={typography.detail}>
-              Vérifiez le contenu attendu de chaque case avant de décrémenter le
-              stock.
-            </Text>
-            <DailyFinalCheck snapshot={snapshot} />
-            <Text style={typography.cardTitle}>
-              Lots retenus pour cette semaine
-            </Text>
-            <UsageSummary
-              boxes={boxes}
-              progress={progress}
-              snapshot={snapshot}
-              saving={saving}
-              onRemove={setContributionToCorrect}
-            />
-            <Banner level="warning">
-              Cette validation décrémentera le stock une seule fois. Contrôlez
-              chaque case avant de continuer.
-            </Banner>
-            <PillButton
-              disabled={saving}
-              label="Valider la préparation"
-              onPress={() => setFinalConfirmationVisible(true)}
-            />
-          </AppCard>
-        </>
+        <AppCard>
+          <Text style={typography.cardTitle}>Contrôle final jour par jour</Text>
+          <DailyFinalCheck snapshot={snapshot} />
+          <Text style={typography.cardTitle}>
+            Lots retenus pour cette semaine
+          </Text>
+          <UsageSummary
+            boxes={boxes}
+            progress={progress}
+            snapshot={snapshot}
+            saving={saving}
+            onRemove={setContributionToCorrect}
+          />
+          <Banner level="warning">
+            Vérifiez les cases et les lots avant de décrémenter le stock.
+          </Banner>
+          <PillButton
+            disabled={saving}
+            label="Valider la préparation"
+            onPress={() => setFinalConfirmationVisible(true)}
+          />
+        </AppCard>
       ) : null}
       {finalized ? (
         <>
@@ -1131,11 +1143,8 @@ function NewPreparationScreenContent({
           {pendingAfterValidation.length > 0 ? (
             <Banner level="warning" title="Cases en attente de complément">
               {pendingAfterValidation.length} médicament
-              {pendingAfterValidation.length > 1 ? 's' : ''} à délivrance
-              encadrée n’ont pas pu être entièrement couvert
-              {pendingAfterValidation.length > 1 ? 's' : ''}. Complétez-les dès
-              que du stock est disponible, depuis l’historique. Un rappel dédié
-              vous préviendra.
+              {pendingAfterValidation.length > 1 ? 's' : ''} à compléter depuis
+              l’historique dès que le stock est disponible.
             </Banner>
           ) : null}
           <PillButton
@@ -1162,10 +1171,6 @@ function NewPreparationScreenContent({
             onPress={requestCancel}
             tone="destructive"
           />
-          <Text style={typography.micro}>
-            L’annulation n’enregistre rien : aucun stock n’est modifié et aucune
-            préparation n’apparaît dans l’historique.
-          </Text>
         </View>
       ) : null}
       <AppModal
@@ -1177,10 +1182,8 @@ function NewPreparationScreenContent({
         onPrimary={() => void correctContribution()}
       >
         <Text style={styles.intro}>
-          Seule l’affectation de cette boîte sera retirée. Les autres boîtes
-          restent enregistrées. Indiquez ensuite la quantité réellement prélevée
-          ; ne remplissez pas les cases une seconde fois. Le stock n’a pas
-          encore été décrémenté.
+          Seul ce prélèvement sera retiré. Ressaisissez la quantité sans remplir
+          les cases une seconde fois. Le stock reste inchangé.
         </Text>
       </AppModal>
       <AppModal
@@ -1214,8 +1217,8 @@ function NewPreparationScreenContent({
         onPrimary={() => void validateFinalPreparation()}
       >
         <Text style={styles.intro}>
-          Cette action enregistre définitivement les lots utilisés et décrémente
-          leur stock. Elle ne peut être effectuée qu’une fois.
+          Les lots seront enregistrés et le stock décrémenté une seule fois.
+          Cette action est définitive.
         </Text>
       </AppModal>
     </AppScreen>

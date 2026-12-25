@@ -5,6 +5,7 @@ export const INTAKE_STATUSES = ['UNSET', 'TAKEN', 'SKIPPED'] as const;
 export type IntakeStatus = (typeof INTAKE_STATUSES)[number];
 
 export type IntakeRecord = Readonly<{
+  removedFromPillbox?: boolean;
   key: string;
   treatmentId: number;
   date: string;
@@ -49,6 +50,7 @@ export function pendingIntakesOfGroup(
 export type PendingIntakeCount = Readonly<{
   date: string;
   slot: IntakeSlot;
+  removedFromPillbox?: boolean;
   pending: number;
 }>;
 

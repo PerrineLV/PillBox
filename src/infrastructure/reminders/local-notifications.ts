@@ -179,13 +179,14 @@ export async function schedulePostponedIntakeReminder(
   date: string,
   slot: IntakeSlot,
   pendingCount: number,
+  requiresBoxSelection = false,
 ): Promise<string> {
   await ensureAndroidIntakeChannel();
   await ensureIntakeActionCategories();
   return scheduleNotificationAsync({
     content: {
       ...intakeReminderContent(pendingCount),
-      ...intakeActionCategoryContent(pendingCount),
+      ...intakeActionCategoryContent(requiresBoxSelection ? 0 : pendingCount),
       data: { kind: POSTPONED_INTAKE_KIND, date, slot },
       sound: 'default',
     },

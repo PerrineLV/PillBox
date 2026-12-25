@@ -298,18 +298,25 @@ export function prescriptionHistoryLabel(
   return expired ? 'Expirée' : null;
 }
 
+/** Classement de la liste uniquement. Les alertes utilisent le statut métier. */
 export function partitionPrescriptions(
   prescriptions: readonly Prescription[],
   today: string,
 ) {
   const active: Prescription[] = [];
   const past: Prescription[] = [];
+  const upcoming: Prescription[] = [];
   for (const prescription of prescriptions) {
-    (prescription.archived || isPrescriptionExpired(prescription, today)
-      ? past
-      : active
-    ).push(prescription);
+    if (
+      prescription.archived ||
+      isPrescriptionExpired(prescription, today) ||
+      prescription.status === 'REPLACED'
+    )
+      past.push(prescription);
+    else if (prescription.issueDate > today) upcoming.push(prescription);
+    else active.push(prescription);
   }
+  upcoming.sort((left, right) => left.issueDate.localeCompare(right.issueDate));
   active.sort(comparePrescriptionsForList);
   past.sort((left, right) => {
     if (left.validUntil === right.validUntil) return right.id - left.id;
@@ -317,5 +324,9 @@ export function partitionPrescriptions(
     if (right.validUntil === null) return -1;
     return right.validUntil.localeCompare(left.validUntil);
   });
-  return { active, past };
+  return { active, upcoming, past };
+}
+
+export function activePrescriptionCountLabel(count: number) {
+  return `${count} active${count > 1 ? 's' : ''}`;
 }

@@ -119,26 +119,31 @@ export async function archiveTreatment(
   database: SQLiteDatabase,
   treatmentId: number,
 ): Promise<void> {
-  await database.withExclusiveTransactionAsync(async (transaction) => {
-    if (
-      (await getTreatmentRemovalAction(transaction, treatmentId)) !== 'ARCHIVE'
-    )
-      throw new Error(
-        'Ce traitement n’a jamais été utilisé et doit être supprimé définitivement.',
-      );
-    const result = await transaction.runAsync(
-      `UPDATE treatments SET active = 0,
+  await database.withExclusiveTransactionAsync((tx) =>
+    archiveTreatmentInTransaction(tx, treatmentId),
+  );
+}
+
+export async function archiveTreatmentInTransaction(
+  transaction: SQLiteDatabase,
+  treatmentId: number,
+) {
+  if ((await getTreatmentRemovalAction(transaction, treatmentId)) !== 'ARCHIVE')
+    throw new Error(
+      'Ce traitement n’a jamais été utilisé et doit être supprimé définitivement.',
+    );
+  const result = await transaction.runAsync(
+    `UPDATE treatments SET active = 0,
        archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
        WHERE id = ? AND archived_at IS NULL`,
-      treatmentId,
-    );
-    if (result.changes !== 1)
-      throw new Error('Traitement introuvable ou déjà archivé.');
-    await transaction.runAsync(
-      `INSERT INTO treatment_lifecycle_events (treatment_id, event_type) VALUES (?, 'ARCHIVED')`,
-      treatmentId,
-    );
-  });
+    treatmentId,
+  );
+  if (result.changes !== 1)
+    throw new Error('Traitement introuvable ou déjà archivé.');
+  await transaction.runAsync(
+    `INSERT INTO treatment_lifecycle_events (treatment_id, event_type) VALUES (?, 'ARCHIVED')`,
+    treatmentId,
+  );
 }
 
 export async function restoreArchivedTreatment(

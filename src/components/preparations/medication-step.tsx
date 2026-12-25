@@ -1,4 +1,5 @@
-import { Text, View } from 'react-native';
+import { useState, type ReactNode } from 'react';
+import { Pressable, Text, View } from 'react-native';
 
 import {
   formatFrenchWeekdayAndDate,
@@ -13,7 +14,7 @@ import type {
 } from '@/domain/preparations/preparation';
 import { formatHalfUnits } from '@/domain/treatments/treatment';
 import type { SavedPreparationProgress } from '@/infrastructure/preparations/preparation-repository';
-import { AppCard, Banner, typography } from '@/ui';
+import { Banner, ChevronIcon, colors, typography } from '@/ui';
 
 import { SLOT_LABELS } from './labels';
 import { styles } from './styles';
@@ -60,7 +61,7 @@ export function MedicationStep({
         `${formatFrenchWeekdayAndDate(item.date)} · ${SLOT_LABELS[item.slot]}`,
     )
     .join(' ; ');
-  const shortageDescription = `${coverageLabel} Restent en attente de complément : ${pendingCasesLabel}.${
+  const shortageDescription = `${coverageLabel}${
     theoreticalRenewalDate
       ? ` Selon l’ordonnance, un complément pourrait être demandé à partir du ${formatLongFrenchCivilDate(theoreticalRenewalDate)}. Cette date est indicative et ne garantit pas une délivrance.`
       : ''
@@ -71,93 +72,102 @@ export function MedicationStep({
     boxes,
   );
   return (
-    <AppCard>
-      <Text style={styles.stepName}>{current.specialtyName}</Text>
-      {cases[0]?.pharmaceuticalForm ? (
-        <Text style={styles.stepForm}>{cases[0].pharmaceuticalForm}</Text>
-      ) : null}
-      <View style={styles.stepTiles}>
-        <View style={styles.stepTile}>
-          <Text style={styles.stepTileLabel}>À déposer</Text>
-          <Text style={styles.stepTileValue}>
-            {formatHalfUnits(current.remainingHalfUnits)}
-          </Text>
-        </View>
-        <View style={styles.stepTile}>
-          <Text style={styles.stepTileLabel}>Cases</Text>
-          <Text style={styles.stepTileValue}>{cases.length}</Text>
-        </View>
-      </View>
+    <View style={styles.step}>
       {pendingComplementEnabled && pendingCases.length > 0 ? (
         <Banner level="warning" title="Stock insuffisant pour toute la semaine">
           {shortageDescription}
         </Banner>
       ) : null}
-      {current.contributions.length > 0 ? (
-        <Banner level="warning" title="Guidage de remplissage">
+      <CaseDetails key={current.specialtyCis} count={cases.length}>
+        {pendingComplementEnabled && pendingCases.length > 0 ? (
           <Text style={styles.case}>
-            Les prises sont indiquées dans l’ordre chronologique. Le stock ne
-            sera décrémenté qu’à la validation finale.
+            En attente de complément : {pendingCasesLabel}.
           </Text>
-          {fillingGuide.map((step, index) => {
-            const lot = step.box?.lot ?? 'non renseigné';
-            return (
-              <Text
-                key={`${step.contribution.boxId}-${index}`}
-                style={styles.case}
-              >
-                • Boîte #{step.contribution.boxId} · lot {lot} :{' '}
-                {step.segments.length > 0
-                  ? step.segments
-                      .map(
-                        (segment) =>
-                          `${formatFrenchWeekdayAndDate(segment.item.date)} · ${SLOT_LABELS[segment.item.slot]} (${formatHalfUnits(segment.quantityHalfUnits)})`,
-                      )
-                      .join(' ; ')
-                  : formatHalfUnits(step.contribution.quantityHalfUnits)}
-                {step.remainingInBoxAfterHalfUnits !== null
-                  ? `. Après validation, il restera ${formatHalfUnits(step.remainingInBoxAfterHalfUnits)} dans cette boîte.`
-                  : '.'}
-              </Text>
-            );
-          })}
-          <Text style={styles.case}>
-            Passez maintenant à une autre boîte pour couvrir :{' '}
-            {formatHalfUnits(current.remainingHalfUnits)}
-          </Text>
-        </Banner>
-      ) : null}
-      <Text style={styles.casesTitle}>Cases concernées</Text>
-      <Text style={typography.micro}>
-        Pour ce médicament uniquement. « Remplie » suit les prélèvements
-        confirmés, répartis dans l’ordre chronologique.
-      </Text>
-      {cases.map((item, index) => {
-        const deposited = fillingGuide
-          .flatMap((step) => step.segments)
-          .filter((segment) => segment.item === item)
-          .reduce((sum, segment) => sum + segment.quantityHalfUnits, 0);
-        const remaining = item.quantityHalfUnits - deposited;
-        const filled = remaining === 0;
-        const status = filled
-          ? '✓ Remplie'
-          : deposited > 0
-            ? '→ À compléter'
-            : '→ À remplir';
-        const quantity = filled
-          ? `${formatHalfUnits(item.quantityHalfUnits)} déposée(s)`
-          : `${formatHalfUnits(remaining)} à déposer${deposited > 0 ? ` · ${formatHalfUnits(deposited)} déjà déposée(s)` : ''}`;
-        const label = `${formatFrenchWeekdayAndDate(item.date)} · ${SLOT_LABELS[item.slot]}`;
-        return (
-          <Text
-            accessibilityLabel={`${label} : ${status}. ${quantity}.`}
-            key={`${item.date}-${item.slot}-${index}`}
-            style={styles.case}
-          >
-            {filled ? '✓' : '→'} {label} : {quantity}
-          </Text>
-        );
-      })}
-    </AppCard>
+        ) : null}
+        {current.contributions.length > 0 ? (
+          <View>
+            <Text style={typography.itemTitle}>Répartition par boîte</Text>
+            {fillingGuide.map((step, index) => {
+              const lot = step.box?.lot ?? 'non renseigné';
+              return (
+                <Text
+                  key={`${step.contribution.boxId}-${index}`}
+                  style={styles.case}
+                >
+                  • Boîte #{step.contribution.boxId} · lot {lot} :{' '}
+                  {step.segments.length > 0
+                    ? step.segments
+                        .map(
+                          (segment) =>
+                            `${formatFrenchWeekdayAndDate(segment.item.date)} · ${SLOT_LABELS[segment.item.slot]} (${formatHalfUnits(segment.quantityHalfUnits)})`,
+                        )
+                        .join(' ; ')
+                    : formatHalfUnits(step.contribution.quantityHalfUnits)}
+                  {step.remainingInBoxAfterHalfUnits !== null
+                    ? `. Après validation, il restera ${formatHalfUnits(step.remainingInBoxAfterHalfUnits)} dans cette boîte.`
+                    : '.'}
+                </Text>
+              );
+            })}
+          </View>
+        ) : null}
+        {cases.map((item, index) => {
+          const deposited = fillingGuide
+            .flatMap((step) => step.segments)
+            .filter((segment) => segment.item === item)
+            .reduce((sum, segment) => sum + segment.quantityHalfUnits, 0);
+          const remaining = item.quantityHalfUnits - deposited;
+          const filled = remaining === 0;
+          const status = filled
+            ? '✓ Remplie'
+            : deposited > 0
+              ? '→ À compléter'
+              : '→ À remplir';
+          const quantity = filled
+            ? `${formatHalfUnits(item.quantityHalfUnits)} déposée(s)`
+            : `${formatHalfUnits(remaining)} à déposer${deposited > 0 ? ` · ${formatHalfUnits(deposited)} déjà déposée(s)` : ''}`;
+          const label = `${formatFrenchWeekdayAndDate(item.date)} · ${SLOT_LABELS[item.slot]}`;
+          return (
+            <Text
+              accessibilityLabel={`${label} : ${status}. ${quantity}.`}
+              key={`${item.date}-${item.slot}-${index}`}
+              style={styles.case}
+            >
+              {filled ? '✓' : '→'} {label} : {quantity}
+            </Text>
+          );
+        })}
+      </CaseDetails>
+    </View>
+  );
+}
+
+function CaseDetails({
+  count,
+  children,
+}: {
+  count: number;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Détail par jour"
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded((value) => !value)}
+        style={styles.caseToggle}
+      >
+        <Text style={styles.caseToggleText}>
+          Détail par jour · {count} case{count > 1 ? 's' : ''}
+        </Text>
+        <ChevronIcon
+          direction={expanded ? 'up' : 'down'}
+          color={colors.brand}
+        />
+      </Pressable>
+      {expanded ? children : null}
+    </View>
   );
 }

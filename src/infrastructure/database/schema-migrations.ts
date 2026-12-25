@@ -1,6 +1,6 @@
 import type { SchemaMigration } from './migration-runner';
 
-export const LATEST_SCHEMA_VERSION = 30;
+export const LATEST_SCHEMA_VERSION = 33;
 
 export const SCHEMA_MIGRATIONS = [
   {
@@ -943,6 +943,46 @@ export const SCHEMA_MIGRATIONS = [
       await transaction.execute(`
         ALTER TABLE prescriptions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0
           CHECK (archived IN (0, 1));
+      `);
+    },
+  },
+  {
+    version: 31,
+    name: 'archivage des boîtes sans mouvement de stock',
+    async up(transaction) {
+      await transaction.execute(`
+        ALTER TABLE medication_boxes ADD COLUMN archived INTEGER NOT NULL DEFAULT 0
+          CHECK (archived IN (0, 1));
+      `);
+    },
+  },
+  {
+    version: 32,
+    name: 'type de produit conservé sur la boîte indépendamment du traitement',
+    async up(transaction) {
+      await transaction.execute(`
+        ALTER TABLE stock_movements ADD COLUMN lot TEXT;
+        UPDATE stock_movements SET lot=(SELECT lot FROM medication_boxes WHERE id=stock_movements.box_id);
+        ALTER TABLE medication_boxes ADD COLUMN product_type TEXT
+          CHECK (product_type IN ('MEDICATION','SUPPLEMENT','OTHER'));
+        UPDATE medication_boxes SET product_type = 'SUPPLEMENT' WHERE product_source='COMPL_ALIM';
+        UPDATE medication_boxes SET product_type = (
+          SELECT CASE WHEN COUNT(DISTINCT product_type)=1 THEN MIN(product_type) END
+          FROM treatments WHERE specialty_cis=medication_boxes.specialty_cis AND product_source='MANUAL'
+        ) WHERE product_source='MANUAL';
+      `);
+    },
+  },
+  {
+    version: 33,
+    name: 'retraits physiques des piluliers validés',
+    async up(transaction) {
+      await transaction.execute(`
+        ALTER TABLE preparation_items ADD COLUMN removed_at TEXT;
+        ALTER TABLE preparation_box_usages ADD COLUMN returned_half_units INTEGER NOT NULL DEFAULT 0
+          CHECK(returned_half_units BETWEEN 0 AND quantity_half_units);
+        CREATE INDEX removed_intakes_idx ON preparation_items(source_treatment_id,intake_date,slot)
+          WHERE removed_at IS NOT NULL;
       `);
     },
   },
