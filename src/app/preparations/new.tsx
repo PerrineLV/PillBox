@@ -23,6 +23,7 @@ import { StockBoxChoice } from '@/components/preparations/stock-box-choice';
 import { styles } from '@/components/preparations/styles';
 import { UsageSummary } from '@/components/preparations/usage-summary';
 import { WeekChoice } from '@/components/preparations/week-choice';
+import { usePreparationKeepAwake } from '@/components/preparations/use-preparation-keep-awake';
 import { useBarcodeScanner } from '@/components/scanning/use-barcode-scanner';
 import {
   ScanHeader,
@@ -144,6 +145,7 @@ function NewPreparationScreenContent({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [finalized, setFinalized] = useState(false);
+  usePreparationKeepAwake(preparationId !== null && !finalized);
   /**
    * CIS explicitement laissés sans couverture complète pour un traitement à
    * délivrance encadrée (ticket 30b) : transitoire, comme `pending`/`choosing`
@@ -440,6 +442,8 @@ function NewPreparationScreenContent({
     setError(null);
     try {
       await cancelPreparation(personalDatabase, preparationId);
+      setPreparationId(null);
+      setSnapshot(null);
       setCancelConfirmationVisible(false);
       router.replace('/');
     } catch (reason: unknown) {
@@ -784,6 +788,9 @@ function NewPreparationScreenContent({
         preparationId,
         referenceDate,
       );
+      setPendingAfterValidation(pendingSpecialtyCis);
+      setFinalized(true);
+      setFinalConfirmationVisible(false);
       // Un rappel dédié par médicament laissé en attente (ticket 30b),
       // distinct du rappel hebdomadaire de préparation et des rappels
       // quotidiens de prise : jamais fondu avec eux.
@@ -796,9 +803,6 @@ function NewPreparationScreenContent({
           referenceDate,
         );
       }
-      setPendingAfterValidation(pendingSpecialtyCis);
-      setFinalized(true);
-      setFinalConfirmationVisible(false);
       setBoxes(await listMedicationBoxes(personalDatabase));
     } catch (reason: unknown) {
       setError(message(reason, 'Validation finale impossible.'));

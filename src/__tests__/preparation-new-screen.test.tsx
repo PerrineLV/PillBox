@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { TextInput } from 'react-native';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { AppState, TextInput } from 'react-native';
 import { CameraView } from 'expo-camera';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
@@ -47,8 +48,17 @@ jest.mock('expo-camera', () => ({
   CameraView: ({ children }: { children?: ReactNode }) => children ?? null,
 }));
 
+jest.mock('expo-keep-awake', () => ({
+  activateKeepAwakeAsync: jest.fn(async () => undefined),
+  deactivateKeepAwake: jest.fn(async () => undefined),
+}));
+
 jest.mock('expo-router', () => ({
-  router: { push: jest.fn() },
+  router: { push: jest.fn(), replace: jest.fn() },
+  useFocusEffect: (effect: () => void) => {
+    const React = jest.requireActual<typeof import('react')>('react');
+    React.useEffect(effect, [effect]);
+  },
   Stack: { Screen: () => null },
   usePathname: () => '/preparations/new',
 }));
@@ -242,7 +252,14 @@ function textOf(renderer: ReactTestRenderer): string {
 
 const SKIP_LABEL = 'Aucun stock disponible : laisser en attente de complément';
 
+const initialAppState = AppState.currentState;
+afterEach(() => {
+  AppState.currentState = initialAppState;
+  jest.restoreAllMocks();
+});
+
 beforeEach(() => {
+  AppState.currentState = 'active';
   jest.clearAllMocks();
   jest.mocked(todayIso).mockReturnValue('2026-09-13');
   jest.mocked(listIntakeHistory).mockResolvedValue([]);
@@ -268,6 +285,40 @@ describe('démarrage de la prochaine préparation', () => {
     expect(textOf(renderer)).toContain('Médicament ');
     expect(textOf(renderer)).toContain('du 14 au 20 septembre');
     expect(textOf(renderer)).toContain('Alpha');
+    expect(activateKeepAwakeAsync).toHaveBeenCalledTimes(1);
+    await press(renderer, 'Annuler la préparation');
+    expect(deactivateKeepAwake).toHaveBeenCalledWith(
+      jest.mocked(activateKeepAwakeAsync).mock.calls[0][0],
+    );
+  });
+
+  it('suspend la veille pendant le scan, la rétablit en arrière-plan et à la sortie', async () => {
+    const events = jest
+      .spyOn(AppState, 'addEventListener')
+      .mockImplementation(() => ({ remove: jest.fn() }));
+    mockedGetLatestDraftPreparation.mockResolvedValue(null);
+    mockedListMedicationBoxes.mockResolvedValue([box()]);
+    mockedListPreparationWeeks.mockResolvedValue([]);
+    mockedListTreatments.mockResolvedValue([treatment()]);
+    mockedCreatePreparation.mockResolvedValue(88);
+    const renderer = await renderScreen();
+    await press(renderer, 'Scanner la boîte utilisée');
+    expect(renderer.root.findByType(CameraView)).toBeDefined();
+    expect(activateKeepAwakeAsync).toHaveBeenCalledTimes(1);
+    expect(deactivateKeepAwake).not.toHaveBeenCalled();
+    const subscription = events.mock.calls.find(([type]) => type === 'change')!;
+    const change = subscription[1];
+    await act(async () => {
+      change('background');
+    });
+    expect(deactivateKeepAwake).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      change('active');
+    });
+    expect(activateKeepAwakeAsync).toHaveBeenCalledTimes(2);
+    expect(mockedCreatePreparation).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
+    expect(deactivateKeepAwake).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -314,6 +365,7 @@ describe('validation finale d’une préparation', () => {
     // Aucun traitement à délivrance encadrée : aucun rappel de complément.
     expect(mockedSchedulePendingCompletionReminderFor).not.toHaveBeenCalled();
     expect(textOf(renderer)).toContain('Préparation validée');
+    expect(deactivateKeepAwake).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -458,6 +510,7 @@ describe('reprise d’une préparation depuis un brouillon sauvegardé', () => {
     expect(mockedCreatePreparation).not.toHaveBeenCalled();
     expect(textOf(renderer)).not.toContain('Quelle semaine préparer');
     expect(textOf(renderer)).toContain('Préparation reprise');
+    expect(activateKeepAwakeAsync).toHaveBeenCalledTimes(1);
     // Le médicament déjà couvert (Alpha) n'est plus proposé : reste Beta.
     expect(textOf(renderer)).toContain('Beta');
   });
@@ -743,5 +796,6 @@ describe('ticket 108 — préparation du lundi', () => {
     const renderer = await renderScreen();
     expect(mockedCreatePreparation).not.toHaveBeenCalled();
     expect(textOf(renderer)).toContain('Semaine déjà préparée');
+    expect(activateKeepAwakeAsync).not.toHaveBeenCalled();
   });
 });
