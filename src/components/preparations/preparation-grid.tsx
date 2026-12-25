@@ -49,9 +49,6 @@ export function PreparationGrid({
       accessibilityLabel={`Grille du pilulier : ${grid.preparedCases} prises déposées sur ${grid.totalCases}`}
       style={styles.grid}
     >
-      {currentMedication ? (
-        <Text style={styles.legendLabel}>{currentMedication.name}</Text>
-      ) : null}
       <View style={styles.rows}>
         <View style={styles.row}>
           <View style={styles.axis} />

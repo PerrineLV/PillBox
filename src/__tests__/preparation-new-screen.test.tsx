@@ -292,6 +292,31 @@ describe('démarrage de la prochaine préparation', () => {
     );
   });
 
+  it('garde la grille et les actions accessibles quand le détail par jour est replié', async () => {
+    mockedGetLatestDraftPreparation.mockResolvedValue(null);
+    mockedListMedicationBoxes.mockResolvedValue([box()]);
+    mockedListPreparationWeeks.mockResolvedValue([]);
+    mockedListTreatments.mockResolvedValue([treatment()]);
+    mockedCreatePreparation.mockResolvedValue(88);
+    const renderer = await renderScreen();
+
+    expect(textOf(renderer)).toContain('À déposer :');
+    expect(textOf(renderer)).toContain('Grille du pilulier');
+    expect(textOf(renderer)).not.toContain('→ À remplir');
+    await press(renderer, 'Détail par jour');
+    expect(textOf(renderer)).toContain(
+      'Lundi 14 septembre · matin : → À remplir',
+    );
+    await press(renderer, 'Détail par jour');
+    expect(textOf(renderer)).not.toContain('→ À remplir');
+    expect(textOf(renderer)).toContain('Grille du pilulier');
+    await press(renderer, 'Choisir la boîte dans le stock');
+    expect(textOf(renderer)).toContain('Choisir sans scan');
+    expect(textOf(renderer)).toContain('Grille du pilulier');
+    expect(textOf(renderer)).not.toContain('→ À remplir');
+    await act(async () => renderer.unmount());
+  });
+
   it('suspend la veille pendant le scan, la rétablit en arrière-plan et à la sortie', async () => {
     const events = jest
       .spyOn(AppState, 'addEventListener')
@@ -691,6 +716,10 @@ describe('ticket 106 — répartition par boîte', () => {
       if (sameLot) await pressBoxRow(renderer, 'Boîte #1');
       await quantity(renderer, '2');
       await press(renderer, 'Confirmer la quantité prélevée');
+      expect(textOf(renderer)).toContain('LOT-A');
+      expect(textOf(renderer)).not.toContain('Répartition par boîte');
+      await press(renderer, 'Détail par jour');
+      expect(textOf(renderer)).toContain('Répartition par boîte');
       await scan(renderer, sameLot ? 'LOT-A' : 'LOT-B');
       if (sameLot) await pressBoxRow(renderer, 'Boîte #2');
       expect(mockedSavePreparationProgress).toHaveBeenCalledTimes(1);

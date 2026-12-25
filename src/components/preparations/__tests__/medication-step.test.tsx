@@ -139,14 +139,14 @@ describe('MedicationStep', () => {
       }),
     );
 
-    expect(rendered).toContain('Guidage de remplissage');
+    expect(rendered).toContain('Répartition par boîte');
     expect(rendered).toContain('A-12');
     expect(rendered).toContain('Lundi 17 août');
     expect(rendered).toContain('Mardi 18 août');
     expect(rendered).toContain(
       'Après validation, il restera 0 dans cette boîte',
     );
-    expect(rendered).toContain('Passez maintenant à une autre boîte');
+    expect(rendered).toContain('lot ');
   });
 });
 

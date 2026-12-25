@@ -67,14 +67,10 @@ export function BoxConfirmation({
       <View style={styles.head}>
         <BoxIcon color={severityScale[level].text} size={19} />
         <Text style={[styles.title, { color: severityScale[level].text }]}>
-          {partial
-            ? 'Boîte insuffisante seule : contribution partielle'
-            : isFefo
-              ? `Boîte vérifiée · lot ${box.lot ?? 'non renseigné'}`
-              : 'Boîte valide, mais un autre lot périme plus tôt'}
+          Lot {box.lot ?? 'non renseigné'} · péremption{' '}
+          {formatLongFrenchCivilDate(box.expirationDate)}
         </Text>
       </View>
-
       <SeverityBadge
         label={
           scanned
@@ -84,12 +80,11 @@ export function BoxConfirmation({
         level={scanned ? 'ok' : 'warning'}
       />
 
-      <Text style={[styles.body, { color: severityScale[level].text }]}>
-        {scanned
-          ? `Scannez le DataMatrix de la boîte réellement utilisée. Lot ${box.lot ?? 'non renseigné'}, péremption ${formatLongFrenchCivilDate(box.expirationDate)}.`
-          : `Boîte choisie dans le stock : vérifiez le lot ${box.lot ?? 'non renseigné'} et la péremption du ${formatLongFrenchCivilDate(box.expirationDate)} sur la boîte que vous avez en main.`}
-      </Text>
-
+      {!scanned ? (
+        <Text style={[styles.body, { color: severityScale[level].text }]}>
+          Vérifiez ces informations sur la boîte en main.
+        </Text>
+      ) : null}
       {pending.matchedSpecialtyName ? (
         <SeverityBadge
           label={`Équivalence générique confirmée : ${pending.matchedSpecialtyName}`}
@@ -99,25 +94,18 @@ export function BoxConfirmation({
 
       {partial ? (
         <Text style={[styles.body, { color: severityScale[level].text }]}>
-          Cette boîte peut fournir au maximum{' '}
-          {formatHalfUnits(verification.quantityHalfUnits)} unité(s).
+          Boîte insuffisante seule. Complétez avec une autre boîte.
         </Text>
-      ) : isFefo ? (
+      ) : !isFefo ? (
         <Text style={[styles.body, { color: severityScale[level].text }]}>
-          Cette boîte peut couvrir toutes les prises restantes. Confirmez
-          uniquement la quantité réellement prélevée.
-        </Text>
-      ) : (
-        <Text style={[styles.body, { color: severityScale[level].text }]}>
-          Lot recommandé : {verification.recommendedBox.lot ?? 'non renseigné'}{' '}
-          · péremption{' '}
+          Un autre lot périme plus tôt :{' '}
+          {verification.recommendedBox.lot ?? 'non renseigné'} ·{' '}
           {formatLongFrenchCivilDate(
             verification.recommendedBox.expirationDate,
           )}
-          . Vous pouvez continuer en confirmant cet avertissement.
+          .
         </Text>
-      )}
-
+      ) : null}
       <Text style={styles.body}>Quantité prélevée dans la boîte #{box.id}</Text>
       <TextInput
         accessibilityLabel="Quantité prélevée dans cette boîte"
@@ -129,8 +117,6 @@ export function BoxConfirmation({
       />
       <Text style={styles.notice}>
         De 0,5 à {formatHalfUnits(verification.quantityHalfUnits)} unité(s).
-        Confirmez ce prélèvement avant de scanner ou choisir la boîte suivante.
-        Scanner une boîte ne signifie pas que la précédente est vide.
       </Text>
       {quantityHalfUnits === null ? (
         <Text style={styles.notice}>
@@ -167,13 +153,10 @@ export function BoxConfirmation({
       <PillButton
         height={44}
         disabled={saving}
-        label="Annuler ce choix sans enregistrer de prélèvement"
+        label="Changer de boîte"
         onPress={onRestart}
         tone="outline"
       />
-      <Text style={styles.notice}>
-        Le stock ne sera décrémenté qu’à la validation finale.
-      </Text>
     </View>
   );
 }
