@@ -2,6 +2,11 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
+import { useSQLiteContext } from 'expo-sqlite';
+import { SupplementScanner } from '@/components/supplements/supplement-scanner';
+import { matchesSupplementCode } from '@/domain/supplements/barcode';
+import type { Treatment } from '@/domain/treatments/treatment';
+import { listTreatments } from '@/infrastructure/treatments/treatment-repository';
 import { SupplementResult } from '@/components/supplements/supplement-result';
 import { GenericGroupSection } from '@/components/medications/generic-group-section';
 import {
@@ -33,6 +38,8 @@ import {
 } from '@/ui';
 
 export default function MedicationSearchScreen() {
+  const [scanning, setScanning] = useState(false);
+  const [barcode, setBarcode] = useState<string>();
   const database = useMedicationReferenceDatabase();
   const supplementDatabase = useSupplementReferenceDatabase();
   /**
@@ -54,7 +61,7 @@ export default function MedicationSearchScreen() {
     const timer = setTimeout(() => {
       setIsSearching(query.trim().length > 0);
       Promise.all([
-        searchMedicationReference(database, query),
+        barcode ? [] : searchMedicationReference(database, query),
         searchSupplementReference(supplementDatabase, query, 30, form),
         listSupplementForms(supplementDatabase, query),
       ])
@@ -82,21 +89,53 @@ export default function MedicationSearchScreen() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [database, supplementDatabase, query, form]);
+  }, [database, supplementDatabase, query, form, barcode]);
+
+  if (scanning)
+    return (
+      <SupplementScanner
+        onCancel={() => setScanning(false)}
+        onCode={(code) => {
+          setScanning(false);
+          setBarcode(code);
+          setQuery('');
+          setForm(null);
+          setResults([]);
+          setForms([]);
+          setSupplements([]);
+        }}
+      />
+    );
 
   return (
     <AppScreen header={<StackHeader title="Rechercher un produit" />}>
+      {barcode ? (
+        <LocalMatches barcode={barcode} onClear={() => setBarcode(undefined)} />
+      ) : null}
       <SearchField
         accessibilityLabel="Rechercher un médicament ou complément"
         autoCapitalize="none"
         autoCorrect={false}
-        help="Médicaments BDPM et compléments Compl’Alim · hors ligne"
+        help={
+          barcode
+            ? 'Compl’Alim · hors ligne'
+            : 'Médicaments BDPM et compléments Compl’Alim · hors ligne'
+        }
         onChangeText={(text) => {
           setQuery(text);
           setForm(null);
         }}
-        placeholder="Nom, marque, dosage ou forme"
+        placeholder={
+          barcode
+            ? 'Nom ou marque du complément'
+            : 'Nom, marque, dosage ou forme'
+        }
         value={query}
+      />
+      <PillButton
+        label={barcode ? 'Scanner un autre code' : 'Scanner un complément'}
+        tone="outline"
+        onPress={() => setScanning(true)}
       />
       {isSearching ? <LoadingState label="Recherche en cours…" /> : null}
       {error === null ? null : <Message tone="error">{error}</Message>}
@@ -116,17 +155,22 @@ export default function MedicationSearchScreen() {
         onPress={() =>
           router.push({
             pathname: '/treatments/new',
-            params: { source: 'MANUAL', ...(returnTo ? { returnTo } : {}) },
+            params: {
+              source: 'MANUAL',
+              ...(barcode ? { barcode } : {}),
+              ...(returnTo ? { returnTo } : {}),
+            },
           })
         }
       />
-      {results.map((result) => (
-        <MedicationResult
-          key={result.cis}
-          result={result}
-          returnTo={returnTo}
-        />
-      ))}
+      {!barcode &&
+        results.map((result) => (
+          <MedicationResult
+            key={result.cis}
+            result={result}
+            returnTo={returnTo}
+          />
+        ))}
       {forms.length > 0 || supplements.length > 0 ? (
         <Section label="Compléments · Compl’Alim">
           {forms.length > 1 ? (
@@ -143,6 +187,7 @@ export default function MedicationSearchScreen() {
           <DenseList>
             {supplements.map((result, index) => (
               <SupplementResult
+                barcode={barcode}
                 first={index === 0}
                 key={result.externalId}
                 result={result}
@@ -163,6 +208,69 @@ export default function MedicationSearchScreen() {
         figure pas, il n’apparaît pas.
       </Text>
     </AppScreen>
+  );
+}
+
+function LocalMatches({
+  barcode,
+  onClear,
+}: {
+  barcode: string;
+  onClear: () => void;
+}) {
+  const db = useSQLiteContext();
+  const [matches, setMatches] = useState<Treatment[]>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    listTreatments(db)
+      .then((items) => {
+        if (!cancelled)
+          setMatches(
+            items.filter((item) => matchesSupplementCode(item, barcode)),
+          );
+      })
+      .catch(() => {
+        if (!cancelled) setFailed(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [db, barcode]);
+  return (
+    <AppCard>
+      <Text style={typography.cardTitle}>Code {barcode}</Text>
+      {failed ? (
+        <Message tone="error">Recherche locale impossible.</Message>
+      ) : matches?.length === 0 ? (
+        <Text style={typography.detail}>
+          Code inconnu. Recherchez le nom ou ajoutez le complément manuellement.
+        </Text>
+      ) : null}
+      {matches?.map((item) => (
+        <View key={item.id}>
+          <Text style={typography.detail}>
+            {[
+              item.specialtyName,
+              item.pharmaceuticalForm,
+              item.archivedAt ? 'Archivé' : 'Déjà enregistré',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </Text>
+          <PillButton
+            label="Voir le traitement"
+            onPress={() =>
+              router.push({
+                pathname: '/treatments/[id]',
+                params: { id: String(item.id) },
+              })
+            }
+          />
+        </View>
+      ))}
+      <PillButton label="Retirer le code" tone="outline" onPress={onClear} />
+    </AppCard>
   );
 }
 

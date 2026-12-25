@@ -10,7 +10,7 @@ export function normalizeScannedGtinToCip13(gtin: string): string | null {
   return gtin.slice(1);
 }
 
-function hasValidGtinCheckDigit(value: string): boolean {
+export function hasValidGtinCheckDigit(value: string): boolean {
   const digits = [...value].map(Number);
   const suppliedCheckDigit = digits.pop();
   if (suppliedCheckDigit === undefined) return false;

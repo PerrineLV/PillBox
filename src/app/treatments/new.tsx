@@ -9,6 +9,7 @@ import { randomUUID } from 'expo-crypto';
 import { useCallback, useState } from 'react';
 import { Text } from 'react-native';
 
+import { validSupplementCode } from '@/domain/supplements/barcode';
 import { TreatmentBoxGenericMatch } from '@/components/medications/treatment-box-generic-match';
 import { AsNeededTreatmentForm } from '@/components/treatments/as-needed-treatment-form';
 import { TreatmentForm } from '@/components/treatments/treatment-form';
@@ -45,6 +46,7 @@ type SpecialtyBase = {
   productSource?: 'BDPM' | 'COMPL_ALIM' | 'MANUAL';
   productType?: ProductType;
   externalId?: string | null;
+  barcode?: string;
   productNotes?: string | null;
 };
 
@@ -65,6 +67,7 @@ const CATEGORY_OPTIONS: readonly {
 
 export default function NewTreatmentScreen() {
   const params = useLocalSearchParams<{
+    barcode?: string;
     cis?: string;
     name?: string;
     form?: string;
@@ -84,7 +87,14 @@ export default function NewTreatmentScreen() {
   const [manualName, setManualName] = useState('');
   const [manualForm, setManualForm] = useState('');
   const [manualNotes, setManualNotes] = useState('');
-  const [manualType, setManualType] = useState<ProductType>('OTHER');
+  const barcode =
+    (params.source === 'MANUAL' || params.source === 'COMPL_ALIM') &&
+    validSupplementCode(params.barcode)
+      ? params.barcode
+      : undefined;
+  const [manualType, setManualType] = useState<ProductType>(
+    barcode ? 'SUPPLEMENT' : 'OTHER',
+  );
 
   // `dismissTo` plutôt que `replace` : cet écran est toujours atteint via
   // `/medications/search`, poussé par-dessus la liste des traitements, que
@@ -114,6 +124,7 @@ export default function NewTreatmentScreen() {
   }
 
   const base: SpecialtyBase = {
+    ...(barcode ? { barcode } : {}),
     specialtyCis:
       params.source === 'MANUAL'
         ? manualKey
@@ -149,6 +160,9 @@ export default function NewTreatmentScreen() {
         />
       }
     >
+      {barcode ? (
+        <Text style={typography.detail}>Complément · Code {barcode}</Text>
+      ) : null}
       {params.source === 'MANUAL' ? (
         <Section label="Produit saisi manuellement">
           <AppField
@@ -156,11 +170,13 @@ export default function NewTreatmentScreen() {
             value={manualName}
             onChangeText={setManualName}
           />
-          <ChoicePills<ProductType>
-            options={MANUAL_TYPES}
-            value={manualType}
-            onChange={setManualType}
-          />
+          {!barcode && (
+            <ChoicePills<ProductType>
+              options={MANUAL_TYPES}
+              value={manualType}
+              onChange={setManualType}
+            />
+          )}
           <AppField
             label="Forme ou présentation (facultatif)"
             value={manualForm}
