@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 
 import { ExpirationField } from '@/components/inventory/expiration-field';
+import { allowsMissingLot } from '@/domain/inventory/inventory';
 import type { Treatment } from '@/domain/treatments/treatment';
 import {
   addMedicationBox,
@@ -59,12 +60,16 @@ export default function AddNonBdpmBoxScreen() {
     };
   }, [database, treatmentId]);
 
+  const optionalLot = allowsMissingLot(
+    selected?.productSource,
+    selected?.productType,
+  );
   async function save(duplicateConfirmed = false) {
     if (selected === null || saving) return;
     setSaving(true);
     setError(null);
     try {
-      if (!duplicateConfirmed) {
+      if (lot.trim() && !duplicateConfirmed) {
         const boxes = await listMedicationBoxes(database);
         const duplicate = boxes.some(
           (box) =>
@@ -124,17 +129,19 @@ export default function AddNonBdpmBoxScreen() {
         <>
           <AppCard>
             <Text style={typography.itemTitle}>{selected.specialtyName}</Text>
-            <Text style={typography.micro}>
-              Ajout sans scan · lot et péremption saisis par vous
-            </Text>
+            <Text style={typography.micro}>Ajout sans scan</Text>
             <PillButton
               label="Changer de traitement"
               tone="outline"
-              onPress={() => setSelected(null)}
+              onPress={() => {
+                setSelected(null);
+                setDuplicateFound(false);
+                setLot('');
+              }}
             />
           </AppCard>
           <AppField
-            label="Lot"
+            label={optionalLot ? 'Lot (facultatif)' : 'Lot'}
             value={lot}
             onChangeText={(value) => {
               setLot(value);
@@ -159,7 +166,12 @@ export default function AddNonBdpmBoxScreen() {
             </Message>
           ) : null}
           <PillButton
-            disabled={saving || !lot.trim() || !expiration || !quantity.trim()}
+            disabled={
+              saving ||
+              (!optionalLot && !lot.trim()) ||
+              !expiration ||
+              !quantity.trim()
+            }
             label={duplicateFound ? 'Ajouter quand même' : 'Ajouter au stock'}
             onPress={() => void save(duplicateFound)}
           />

@@ -100,6 +100,35 @@ function seed(raw: Database.Database): void {
   `);
 }
 
+function before32(tables: PillBoxBackup['tables']): PillBoxBackup['tables'] {
+  const omitted = [
+    'product_type',
+    'product_source',
+    'external_id',
+    'barcode',
+    'product_notes',
+    'dosage_kind',
+    'as_needed_max_quantity_half_units',
+    'as_needed_min_interval_hours',
+  ];
+  return {
+    ...tables,
+    stock_movements: tables.stock_movements.map(
+      ({ lot: _lot, intake_key: _key, ...row }) => row,
+    ),
+    ...Object.fromEntries(
+      ['treatments', 'medication_boxes'].map((name) => [
+        name,
+        tables[name].map((row) =>
+          Object.fromEntries(
+            Object.entries(row).filter(([key]) => !omitted.includes(key)),
+          ),
+        ),
+      ]),
+    ),
+  };
+}
+
 /** Reconstitue des tables telles qu'elles étaient avant le schéma 16. */
 function withoutSchema16Columns(
   tables: PillBoxBackup['tables'],
@@ -110,7 +139,7 @@ function withoutSchema16Columns(
     preparation_box_usages: 'verification',
   };
   return Object.fromEntries(
-    Object.entries(tables)
+    Object.entries(before32(tables))
       .filter(
         ([name]) => name !== 'prescriptions' && name !== 'prescription_items',
       )
@@ -410,7 +439,7 @@ it('accepte les anciens exports sans ordonnances et ne conserve pas celles de la
     prescriptions: _prescriptions,
     prescription_items: _items,
     ...tables
-  } = current.tables;
+  } = before32(current.tables);
   const contents = {
     metadata: { ...current.metadata, schemaVersion: 29 },
     tables,
@@ -443,8 +472,8 @@ it('restaure les boîtes du schéma 30 dans le stock actif', async () => {
     const contents = {
       metadata: { ...current.metadata, schemaVersion: 30 },
       tables: {
-        ...current.tables,
-        medication_boxes: current.tables.medication_boxes.map(
+        ...before32(current.tables),
+        medication_boxes: before32(current.tables).medication_boxes.map(
           ({ archived: _archived, ...row }) => row,
         ),
       },
@@ -465,6 +494,69 @@ it('restaure les boîtes du schéma 30 dans le stock actif', async () => {
         )
         .get(),
     ).toEqual({ archived: 0, remaining_quantity: 29.5 });
+  } finally {
+    source.raw.close();
+  }
+});
+
+it('restaure un complément manuel sans lot avec son type et son code', async () => {
+  const source = await database();
+  const target = await database();
+  try {
+    seed(source.raw);
+    source.raw
+      .exec(`UPDATE treatments SET specialty_cis='MANUAL:x', product_source='MANUAL',product_type='SUPPLEMENT',barcode='96385074';
+UPDATE medication_boxes SET specialty_cis='MANUAL:x',product_source='MANUAL',product_type='SUPPLEMENT',presentation_cip13='',source='MANUAL',scan_raw='',lot=NULL;`);
+    const backup = await createBackup(
+      source.database,
+      '2026-10-16T12:00:00.000Z',
+      digest,
+    );
+    const parsed = await parseAndValidateBackup(JSON.stringify(backup), digest);
+    await restoreBackup(target.database, parsed.backup, async () => {});
+    expect(
+      target.raw.prepare('SELECT product_type,barcode FROM treatments').get(),
+    ).toEqual({ product_type: 'SUPPLEMENT', barcode: '96385074' });
+    expect(
+      target.raw.prepare('SELECT product_type,lot FROM medication_boxes').get(),
+    ).toEqual({ product_type: 'SUPPLEMENT', lot: null });
+  } finally {
+    source.raw.close();
+    target.raw.close();
+  }
+});
+
+it('restaure un lot et la clé Compl’Alim du schéma 31', async () => {
+  const source = await database();
+  try {
+    seed(source.raw);
+    source.raw.exec(
+      "UPDATE treatments SET specialty_cis='COMPL_ALIM:42'; UPDATE medication_boxes SET specialty_cis='COMPL_ALIM:42',presentation_cip13='',source='MANUAL',scan_raw='';",
+    );
+    const current = await createBackup(
+      source.database,
+      '2026-10-16T12:00:00.000Z',
+      digest,
+    );
+    const contents = {
+      metadata: { ...current.metadata, schemaVersion: 31 },
+      tables: before32(current.tables),
+    };
+    const legacy = {
+      ...contents,
+      integrity: {
+        algorithm: 'SHA-256',
+        checksum: await digest(stableStringify(contents)),
+      },
+    };
+    const parsed = await parseAndValidateBackup(JSON.stringify(legacy), digest);
+    await restoreBackup(source.database, parsed.backup, async () => {});
+    expect(
+      source.raw.prepare('SELECT product_type,lot FROM medication_boxes').get(),
+    ).toEqual({ product_type: 'SUPPLEMENT', lot: 'LOT-A' });
+    expect(source.raw.prepare('SELECT lot FROM stock_movements').get()).toEqual(
+      { lot: 'LOT-A' },
+    );
   } finally {
     source.raw.close();
   }

@@ -19,6 +19,7 @@ type BoxRow = {
   archived: number;
   id: number;
   specialty_cis: string;
+  product_type: NonNullable<MedicationBox['productType']> | null;
   product_source: 'BDPM' | 'COMPL_ALIM' | 'MANUAL';
   specialty_name: string;
   pharmaceutical_form: string | null;
@@ -92,19 +93,56 @@ export async function setMedicationBoxArchived(
   );
 }
 
+export async function updateSupplementLot(
+  database: SQLiteDatabase,
+  id: number,
+  lot: string,
+) {
+  const result = await database.runAsync(
+    `UPDATE medication_boxes SET lot=?, updated_at=CURRENT_TIMESTAMP
+     WHERE id=? AND archived=0 AND source='MANUAL' AND product_type='SUPPLEMENT'
+       AND product_source IN ('MANUAL','COMPL_ALIM')
+       AND NOT EXISTS (
+         SELECT 1 FROM preparation_progress p
+         JOIN preparations prep ON prep.id=p.preparation_id
+         WHERE p.box_id=medication_boxes.id AND prep.status='DRAFT'
+       )`,
+    emptyToNull(lot),
+    id,
+  );
+  if (!result.changes)
+    throw new Error(
+      'Lot non modifiable. Vérifiez la boîte et ses prélèvements.',
+    );
+}
+
 export async function addMedicationBox(
   database: SQLiteDatabase,
   draft: MedicationBoxDraft,
 ): Promise<number> {
-  assertValidBoxDraft(draft);
+  const source =
+    draft.productSource ?? productSourceFromKey(draft.specialtyCis);
   let insert: SQLiteRunResult | null = null;
   await database.withExclusiveTransactionAsync(async (transaction) => {
+    let type: BoxRow['product_type'] =
+      source === 'COMPL_ALIM' ? 'SUPPLEMENT' : null;
+    if (source === 'MANUAL') {
+      const treatment = await transaction.getFirstAsync<
+        Pick<BoxRow, 'product_type'>
+      >(
+        `SELECT CASE WHEN COUNT(DISTINCT product_type)=1 THEN MIN(product_type) END AS product_type
+         FROM treatments WHERE specialty_cis=? AND product_source='MANUAL'`,
+        draft.specialtyCis,
+      );
+      type = treatment?.product_type ?? null;
+    }
+    assertValidBoxDraft({ ...draft, productType: type });
     insert = await transaction.runAsync(
       `INSERT INTO medication_boxes
        (specialty_cis, specialty_name, pharmaceutical_form, presentation_cip13,
         presentation_label, lot, expiration_date, initial_quantity,
-        remaining_quantity, source, scan_raw, product_source)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        remaining_quantity, source, scan_raw, product_source, product_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       draft.specialtyCis,
       draft.specialtyName,
       draft.pharmaceuticalForm,
@@ -116,18 +154,20 @@ export async function addMedicationBox(
       draft.initialQuantity,
       draft.origin,
       draft.scanRaw ?? '',
-      draft.productSource ?? productSourceFromKey(draft.specialtyCis),
+      source,
+      type,
     );
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, 'BOX_ADDED', ?, ?, ?)`,
+       (box_id, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, 'BOX_ADDED', ?, ?, ?, ?)`,
       insert.lastInsertRowId,
       draft.initialQuantity,
       draft.initialQuantity,
       draft.origin === 'SCAN'
         ? 'Ajout de la boîte au stock après scan'
         : 'Ajout manuel de la boîte au stock',
+      emptyToNull(draft.lot),
     );
   });
   if (insert === null) throw new Error('La boîte n’a pas pu être ajoutée.');
@@ -270,13 +310,14 @@ export async function adjustMedicationBox(
     }
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, ?, ?, ?, ?)`,
+       (box_id, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, ?, ?, ?, ?, (SELECT lot FROM medication_boxes WHERE id=?))`,
       boxId,
       type,
       quantityAfter - current.remaining_quantity,
       quantityAfter,
       explanation.trim(),
+      boxId,
     );
   });
 }
@@ -320,11 +361,12 @@ export async function discardExpiredMedicationBox(
     }
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, 'MANUAL_ADJUSTMENT', ?, 0, ?)`,
+       (box_id, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, 'MANUAL_ADJUSTMENT', ?, 0, ?, (SELECT lot FROM medication_boxes WHERE id=?))`,
       boxId,
       -box.remaining_quantity,
       'Déstockage de la quantité restante pour péremption',
+      boxId,
     );
   });
 }
@@ -362,6 +404,7 @@ function hydrateBox(row: BoxRow): MedicationBox {
     id: row.id,
     specialtyCis: row.specialty_cis,
     productSource: row.product_source,
+    productType: row.product_type,
     specialtyName: row.specialty_name,
     pharmaceuticalForm: row.pharmaceutical_form,
     presentationCip13: row.presentation_cip13,
@@ -389,5 +432,5 @@ function isBoxOrigin(value: string): value is MedicationBoxOrigin {
 }
 
 const BOX_SELECT = `SELECT id, specialty_cis, specialty_name, pharmaceutical_form,
-  product_source, presentation_cip13, presentation_label, lot, expiration_date,
+  product_type, product_source, presentation_cip13, presentation_label, lot, expiration_date,
   initial_quantity, remaining_quantity, source, scan_raw, archived FROM medication_boxes`;

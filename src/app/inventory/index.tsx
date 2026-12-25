@@ -327,7 +327,8 @@ function MedicationStockCard({
   const badge = forecast ? forecastAlertBadge(forecast) : null;
   const level: SeverityLevel =
     badge === null ? 'ok' : badge.tone === 'danger' ? 'high' : 'warning';
-  const lots = [...new Set(group.boxes.map((box) => box.lot ?? 'sans lot'))];
+  const lots = new Set(group.boxes.map((box) => box.lot).filter(Boolean));
+  const unknown = group.boxes.filter((box) => !box.lot).length;
   const nextExpiration = group.boxes
     .map((box) => box.expirationDate)
     .sort()
@@ -351,7 +352,15 @@ function MedicationStockCard({
       />
       <View style={styles.detailRow}>
         <Text style={styles.detail}>
-          {lots.length} lot{lots.length > 1 ? 's' : ''} ·{' '}
+          {[
+            lots.size ? `${lots.size} lot${lots.size > 1 ? 's' : ''}` : null,
+            unknown
+              ? `${unknown} boîte${unknown > 1 ? 's' : ''} sans lot`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}{' '}
+          ·{' '}
           {nextExpiration
             ? `péremption la plus proche le ${formatLongFrenchCivilDate(nextExpiration)}`
             : 'aucune péremption connue'}

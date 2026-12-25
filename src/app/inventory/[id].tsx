@@ -23,6 +23,7 @@ import {
 import type { TreatmentGenericEquivalence } from '@/domain/preparations/preparation';
 import type { Treatment } from '@/domain/treatments/treatment';
 import {
+  updateSupplementLot,
   adjustMedicationBox,
   deleteUnusedMedicationBox,
   discardExpiredMedicationBox,
@@ -71,6 +72,7 @@ export default function BoxDetailScreen() {
     TreatmentGenericEquivalence[]
   >([]);
   /** Pré-rempli avec la quantité restante réelle, jamais la quantité initiale. */
+  const [editedLot, setEditedLot] = useState<string | null>(null);
   const [quantityText, setQuantityText] = useState('0');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
@@ -249,7 +251,7 @@ export default function BoxDetailScreen() {
           }
         />
         <TileRow>
-          <Tile label="Lot" value={box.lot ?? 'non renseigné'} />
+          <Tile label="Lot" value={box.lot ?? 'Non renseigné'} />
           <Tile
             label="Péremption"
             value={formatLongFrenchCivilDate(box.expirationDate)}
@@ -259,6 +261,54 @@ export default function BoxDetailScreen() {
             value={box.origin === 'SCAN' ? 'Scan' : 'Manuelle'}
           />
         </TileRow>
+        {!box.archived && box.productType === 'SUPPLEMENT' ? (
+          editedLot === null ? (
+            <PillButton
+              label="Modifier le lot"
+              tone="outline"
+              onPress={() => setEditedLot(box.lot ?? '')}
+            />
+          ) : (
+            <>
+              <AppField
+                label="Lot (facultatif)"
+                value={editedLot}
+                onChangeText={setEditedLot}
+                editable={!saving}
+              />
+              <PillButton
+                label="Enregistrer le lot"
+                disabled={saving}
+                onPress={async () => {
+                  if (savingRef.current) return;
+                  savingRef.current = true;
+                  setSaving(true);
+                  try {
+                    await updateSupplementLot(database, id, editedLot);
+                    setEditedLot(null);
+                    setError(null);
+                    await load();
+                  } catch (reason) {
+                    setError(
+                      reason instanceof Error
+                        ? reason.message
+                        : 'Modification impossible.',
+                    );
+                  } finally {
+                    savingRef.current = false;
+                    setSaving(false);
+                  }
+                }}
+              />
+              <PillButton
+                label="Annuler"
+                disabled={saving}
+                tone="outline"
+                onPress={() => setEditedLot(null)}
+              />
+            </>
+          )
+        ) : null}
         <Text style={typography.micro}>{box.presentationLabel}</Text>
         {box.productSource !== 'BDPM' ? (
           <Text style={typography.micro}>

@@ -18,6 +18,7 @@ import {
 } from '@/infrastructure/preparations/preparation-repository';
 
 import {
+  updateSupplementLot,
   addMedicationBox,
   setMedicationBoxArchived,
   getMedicationBox,
@@ -588,6 +589,11 @@ it('conserve la prise hors pilulier et son mouvement après déstockage du resta
     ).rejects.toThrow();
     await setMedicationBoxArchived(database, id, false);
     await takeOutsidePillboxIntake(database, intake.key, id, '2027-12-30');
+    expect(
+      raw
+        .prepare('SELECT lot FROM stock_movements WHERE intake_key=?')
+        .get(intake.key),
+    ).toEqual({ lot: manualDraft.lot });
     const records = raw.prepare('SELECT * FROM intake_records').all();
     const movements = await listStockMovements(database, id);
     await discardExpiredMedicationBox(database, id, 29.5, '2028-01-01');
@@ -653,10 +659,16 @@ it('archive sans consommation, persiste au redémarrage et annule sans modifier 
   }
 });
 
-it('la migration 31 conserve les boîtes existantes dans le stock actif', async () => {
+it('les migrations 31 et 32 conservent les boîtes existantes dans le stock actif', async () => {
   const { raw, database, store } = await createDatabase(30);
   try {
-    const id = await addMedicationBox(database, manualDraft);
+    const id = raw
+      .prepare(
+        `INSERT INTO medication_boxes
+    (specialty_cis,specialty_name,presentation_cip13,presentation_label,lot,expiration_date,initial_quantity,remaining_quantity,source,scan_raw,product_source)
+    VALUES ('COMPL_ALIM:123','Test','','Test','ABC','2027-12-31',30,29,'MANUAL','','COMPL_ALIM')`,
+      )
+      .run().lastInsertRowid;
     const before = raw
       .prepare('SELECT * FROM medication_boxes WHERE id = ?')
       .get(id);
@@ -664,8 +676,96 @@ it('la migration 31 conserve les boîtes existantes dans le stock actif', async 
     expect(
       raw.prepare('SELECT * FROM medication_boxes WHERE id = ?').get(id),
     ).toEqual({ ...(before as object), archived: 0 });
-    expect(await listMedicationBoxes(database)).toHaveLength(1);
+    await SCHEMA_MIGRATIONS.find((item) => item.version === 32)!.up(store);
+    expect(await listMedicationBoxes(database)).toMatchObject([
+      { productType: 'SUPPLEMENT', lot: 'ABC', remainingQuantity: 29 },
+    ]);
   } finally {
     raw.close();
   }
 });
+
+it('distingue deux compléments sans lot, conserve le prélèvement historique et permet la correction', async () => {
+  const { raw, database } = await createDatabase();
+  try {
+    const specialtyCis = 'COMPL_ALIM:123';
+    const draft = {
+      ...manualDraft,
+      specialtyCis,
+      presentationCip13: '',
+      lot: '  ',
+    };
+    const id = await addMedicationBox(database, draft);
+    const other = await addMedicationBox(database, draft);
+    expect(id).not.toBe(other);
+    const snapshot = weekSnapshot('2026-08-10');
+    const prep = await createPreparation(database, {
+      ...snapshot,
+      items: snapshot.items.map((item) => ({ ...item, specialtyCis })),
+      requirements: snapshot.requirements.map((item) => ({
+        ...item,
+        specialtyCis,
+      })),
+    });
+    await savePreparationProgress(database, prep, {
+      specialtyCis,
+      boxId: id,
+      quantityHalfUnits: 7,
+      verification: 'MANUAL',
+      scanRaw: null,
+      nonFefoAcknowledged: false,
+      matchedCis: null,
+      matchedSpecialtyName: null,
+    });
+    await expect(updateSupplementLot(database, id, 'X')).rejects.toThrow();
+    await completePreparation(database, prep, '2026-08-10');
+    await updateSupplementLot(database, id, ' A ');
+    expect(
+      raw
+        .prepare(
+          "SELECT lot FROM stock_movements WHERE box_id=? AND type='BOX_ADDED'",
+        )
+        .get(id),
+    ).toEqual({ lot: null });
+    expect(await getMedicationBox(database, id)).toMatchObject({
+      lot: 'A',
+      remainingQuantity: 26.5,
+    });
+    expect(await getMedicationBox(database, other)).toMatchObject({
+      lot: null,
+      remainingQuantity: 30,
+    });
+    expect(raw.prepare('SELECT lot FROM preparation_box_usages').get()).toEqual(
+      { lot: null },
+    );
+    await updateSupplementLot(database, id, '');
+    expect((await getMedicationBox(database, id))?.lot).toBeNull();
+  } finally {
+    raw.close();
+  }
+});
+it.each(['MEDICATION', 'OTHER', 'SUPPLEMENT'])(
+  'vérifie le type manuel %s en base',
+  async (type) => {
+    const { raw, database } = await createDatabase();
+    try {
+      raw
+        .prepare(
+          "INSERT INTO treatments(specialty_cis,specialty_name,product_source,product_type) VALUES ('MANUAL:x','Test','MANUAL',?)",
+        )
+        .run(type);
+      const creation = addMedicationBox(database, {
+        ...manualDraft,
+        specialtyCis: 'MANUAL:x',
+        presentationCip13: '',
+        lot: null,
+        productType: 'SUPPLEMENT',
+      });
+      if (type === 'SUPPLEMENT')
+        await expect(creation).resolves.toBeGreaterThan(0);
+      else await expect(creation).rejects.toThrow('lot est requis');
+    } finally {
+      raw.close();
+    }
+  },
+);

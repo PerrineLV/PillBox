@@ -150,7 +150,7 @@ export async function listTimelineEvents(
     expiration_date: string;
   }>(
     `SELECT t.id AS treatment_id, sm.id, sm.type, sm.quantity_delta,
-      sm.explanation, sm.created_at, box.specialty_name, box.lot,
+      sm.explanation, sm.created_at, box.specialty_name, sm.lot,
       box.expiration_date
      FROM stock_movements sm
      JOIN medication_boxes box ON box.id = sm.box_id

@@ -245,13 +245,14 @@ export async function takeOutsidePillboxIntake(
       throw new Error('Cette prise est déjà renseignée.');
     await transaction.runAsync(
       `INSERT INTO stock_movements
-       (box_id, intake_key, type, quantity_delta, quantity_after, explanation)
-       VALUES (?, ?, 'OUTSIDE_PILLBOX_INTAKE', ?, ?, ?)`,
+       (box_id, intake_key, type, quantity_delta, quantity_after, explanation, lot)
+       VALUES (?, ?, 'OUTSIDE_PILLBOX_INTAKE', ?, ?, ?, (SELECT lot FROM medication_boxes WHERE id=?))`,
       boxId,
       intakeKey,
       -quantity,
       quantityAfter,
       `Prise hors pilulier : ${intake.specialty_name}`,
+      boxId,
     );
   });
 }
